@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — config reload
+## v0.6.0 — config reload (2026-12-01)
 
 - **SIGHUP reloads the config** without a restart: `kill -HUP <pid>` or
   `docker kill -s HUP <container>`. Targets, alerts, maintenance windows, the title, the
