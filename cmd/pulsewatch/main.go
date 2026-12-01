@@ -3,6 +3,8 @@
 //
 //	pulsewatch -config pulsewatch.yaml
 //	pulsewatch -demo            # a local demo service and a config that watches it
+//
+// SIGHUP reloads the config file without losing the history or the open incidents.
 package main
 
 import (
@@ -21,7 +23,6 @@ import (
 	"github.com/Gallileee/pulsewatch/internal/clock"
 	"github.com/Gallileee/pulsewatch/internal/config"
 	"github.com/Gallileee/pulsewatch/internal/demo"
-	"github.com/Gallileee/pulsewatch/internal/metrics"
 	"github.com/Gallileee/pulsewatch/internal/monitor"
 	"github.com/Gallileee/pulsewatch/internal/notify"
 	"github.com/Gallileee/pulsewatch/internal/store"
@@ -125,34 +126,16 @@ func run() error {
 			}
 		}
 	}
-	var ids []string
-	var described []metrics.Target
-	checkers := make([]check.Checker, len(cfg.Targets))
-	for i, t := range cfg.Targets {
-		if checkers[i], err = check.New(t, check.Options{}); err != nil {
-			return fmt.Errorf("target %q: %w", t.Name, err)
-		}
-		ids = append(ids, t.ID)
-		described = append(described, metrics.Target{ID: t.ID, Name: t.Name, Type: t.Type})
-	}
-	st.Forget(ids)
-
-	dispatcher := &notify.Dispatcher{Log: log}
-	for _, a := range cfg.Alerts {
-		dispatcher.Notifiers = append(dispatcher.Notifiers, notify.FromConfig(a))
-	}
-	m := metrics.New(version, described)
-	clk := clock.Real{}
-	mon := monitor.New(cfg, checkers, st, m, dispatcher, clk, log)
-	site := &web.Server{
-		Title: cfg.Title, Targets: cfg.Targets, Maintenance: cfg.Maintenance, Store: st, Metrics: m, Broker: mon.Broker, Clock: clk, Log: log,
+	r, err := newRunner(cfg, st, version, clock.Real{}, log)
+	if err != nil {
+		return err
 	}
 	if *once {
-		return runOnce(mon, dispatcher, st, site, cfg.DataFile, *siteDir, log)
+		return runOnce(r.mon, r.dispatcher, st, r.site, cfg.DataFile, *siteDir, log)
 	}
 	server := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           site.Handler(),
+		Handler:           r.site.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
@@ -167,9 +150,23 @@ func run() error {
 		}
 		close(serverErr)
 	}()
+	// SIGHUP reloads the config file (the demo's config isn't a file).
+	var reloads <-chan os.Signal
+	if !*demoMode {
+		var stopReloads func()
+		reloads, stopReloads = reloadSignal()
+		defer stopReloads()
+	}
+	load := func() (*config.Config, error) {
+		next, err := config.Load(*configPath)
+		if err == nil && *listen != "" {
+			next.Listen = *listen
+		}
+		return next, err
+	}
 	monitorDone := make(chan struct{})
 	go func() {
-		mon.Run(ctx)
+		r.serve(ctx, reloads, load)
 		close(monitorDone)
 	}()
 	if cfg.DataFile != "" {
@@ -188,7 +185,7 @@ func run() error {
 	defer done()
 	_ = server.Shutdown(shutdown) // the event streams end when their requests' contexts do
 	<-monitorDone
-	dispatcher.Wait()
+	r.dispatcher.Wait()
 	if cfg.DataFile != "" {
 		if err := st.Save(cfg.DataFile); err != nil {
 			return fmt.Errorf("saving the history: %w", err)

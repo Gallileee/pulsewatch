@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/clock"
@@ -32,7 +33,8 @@ var staticFiles embed.FS
 // Heartbeat is how often an idle event stream gets a comment, so proxies keep it open.
 var Heartbeat = 25 * time.Second
 
-// Server is the web side.
+// Server is the web side. Set Title, Targets and Maintenance before serving; after that, change
+// them with Update.
 type Server struct {
 	Title   string
 	Targets []config.Target
@@ -44,6 +46,22 @@ type Server struct {
 	Clock       clock.Clock
 	Log         *slog.Logger
 	tmpl        *template.Template
+	mu          sync.RWMutex // guards Title, Targets and Maintenance
+}
+
+// Update shows a reloaded config: the title, the targets and the maintenance windows. Requests
+// being served finish with what they started with.
+func (s *Server) Update(title string, targets []config.Target, windows []config.Maintenance) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Title, s.Targets, s.Maintenance = title, targets, windows
+}
+
+// shown returns what the page shows now: the title, the targets and the maintenance windows.
+func (s *Server) shown() (string, []config.Target, []config.Maintenance) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.Title, s.Targets, s.Maintenance
 }
 
 // Handler returns the routes.
@@ -72,7 +90,8 @@ func (s *Server) Handler() http.Handler {
 // (GitHub Pages, any web server).
 func (s *Server) WriteSite(dir string) error {
 	s.parse()
-	page := s.build()
+	title, targets, windows := s.shown()
+	page := Build(title, targets, windows, s.Store, s.Clock.Now())
 	page.Static = true
 	if err := os.MkdirAll(filepath.Join(dir, "static"), 0o755); err != nil {
 		return err
@@ -88,7 +107,7 @@ func (s *Server) WriteSite(dir string) error {
 	files := map[string][]byte{
 		"index.html":      html.Bytes(),
 		"status.json":     append(data, '\n'),
-		"maintenance.ics": Calendar(s.Title, s.Maintenance, s.Targets, page.Generated),
+		"maintenance.ics": Calendar(title, windows, targets, page.Generated),
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "badge"), 0o755); err != nil {
 		return err
@@ -133,7 +152,8 @@ func (s *Server) parse() {
 }
 
 func (s *Server) build() Page {
-	return Build(s.Title, s.Targets, s.Maintenance, s.Store, s.Clock.Now())
+	title, targets, windows := s.shown()
+	return Build(title, targets, windows, s.Store, s.Clock.Now())
 }
 
 func (s *Server) page(name string) http.HandlerFunc {
@@ -159,7 +179,8 @@ func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) calendar(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(Calendar(s.Title, s.Maintenance, s.Targets, s.Clock.Now()))
+	title, targets, windows := s.shown()
+	_, _ = w.Write(Calendar(title, windows, targets, s.Clock.Now()))
 }
 
 func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
