@@ -1,5 +1,46 @@
 # Progress log
 
+## 2026-12-01 (scheduled run): config reload on SIGHUP
+
+Why: next step 3, the one with the most engineering in it, and more useful since maintenance
+windows live in the config: announcing a window meant a restart, and a restart drops the live
+page streams and re-runs every check. Hot reload is what Prometheus, nginx and Caddy offer
+(SIGHUP), so it's also what operators expect.
+
+Acceptance criteria:
+- SIGHUP reads the config file again. Targets, alerts, maintenance, title, public URL and the
+  incident settings change; history, open incidents (same ID, one recovery alert later),
+  failure streaks, metric counters and open event streams carry on.
+- A config that doesn't parse or can't be checked is logged and the running one stays.
+- `listen` and `data_file` changes are logged and kept for a restart.
+- Removed targets leave the page, the metrics and the stored series; added ones start fresh.
+
+Done:
+- `cmd/pulsewatch/reload.go`: `runner` (store, metrics, dispatcher, web server and broker are
+  shared; the monitor is replaced), `serve` (one goroutine owns the monitor: runs it, reloads
+  on the signal channel), `reload`, `reloadSignal`, `targetChanges`. `main` builds the runner;
+  `-once` uses the same wiring.
+- `metrics.SetTargets` keeps the counters of targets that stay; `web.Server.Update` swaps the
+  title, targets and windows under an RWMutex (all handlers and `WriteSite` read through it).
+- CI: a Docker smoke test edits a mounted config, sends `docker kill -s HUP` and checks the
+  page and the log.
+- README (feature, how to reload, design note, limits), CHANGELOG (Unreleased; v0.5.0 heading
+  dated 2026-11-30).
+
+Verified locally:
+- `go vet ./...` (also `GOOS=linux`), `gofmt -l`: clean; `go test ./...`: all pass, the new
+  tests 20 times in a row too. 8 new test functions.
+- Hand-made mutants, 12 of 12 caught (one survived at first: a removed target's counters
+  lingered in the map; the test now re-adds the target and expects zero).
+- In WSL (Ubuntu), the Linux build: the unix-only test sends a real SIGHUP to itself; the
+  real binary with a config watching its own `/healthz` and a 404: a broken config + `kill
+  -HUP` kept the old one, the fixed config + `kill -HUP` added a target, changed the title,
+  warned about `listen`, and the incident opened before the reload was resolved after it with
+  the same ID; counters went on (3 checks of Self across the reload).
+
+Not verified: the new Docker step runs only on CI (no Docker locally); `-race` runs only on
+CI (no cgo locally).
+
 ## 2026-11-28 (scheduled run, second milestone): maintenance history and calendar
 
 Why: next step 4. After a window ends, the page forgot it, so a visitor who saw a red day bar
@@ -215,7 +256,9 @@ Verified locally:
 1. A Discord (or email) alert from the Actions run: needs a repository secret, so the owner
    adds `DISCORD_WEBHOOK_URL` and the alert goes into `deploy/status.yaml`. Then send one
    real email through a provider to check delivery.
-2. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.
-3. Reload the config on SIGHUP without losing the history or the open incidents (useful now
-   that maintenance windows live in the config).
-4. Repeating maintenance windows ("every Sunday 02:00 for 1 h", an RRULE in the calendar).
+2. Repeating maintenance windows ("every Sunday 02:00 for 1 h", an RRULE in the calendar):
+   with reload, editing windows is now cheap, so a weekly one is the next gap.
+3. Close the open incident of a target removed by a reload or restart ("target removed from
+   the config") instead of leaving it open in the history.
+4. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.
+5. Release v0.6.0 with the config reload (needs the owner's OK).

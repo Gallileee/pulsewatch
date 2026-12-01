@@ -1,6 +1,19 @@
 # Changelog
 
-## v0.5.0 — email alerts, maintenance history and calendar
+## Unreleased — config reload
+
+- **SIGHUP reloads the config** without a restart: `kill -HUP <pid>` or
+  `docker kill -s HUP <container>`. Targets, alerts, maintenance windows, the title, the
+  public URL and the incident settings change. The history, open incidents, failure streaks,
+  metric counters and open live-update streams carry on, so an outage that started before the
+  reload is resolved after it with the same incident (and one recovery alert).
+- **A broken config never replaces a working one:** it's logged ("config not reloaded, the
+  running one stays") and the checks go on as before.
+- `listen` and `data_file` changes are logged and wait for a restart. The log names the
+  targets a reload added and removed.
+- Not on Windows (no SIGHUP) and not with `-demo` (its config isn't a file).
+
+## v0.5.0 — email alerts, maintenance history and calendar (2026-11-30)
 
 - **`format: email` alerts** send a plain-text email when an incident opens or is resolved:
   `smtp` (host:port), `security` (`starttls` by default, `tls` for port 465, `none` for a

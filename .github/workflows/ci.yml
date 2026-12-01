@@ -50,6 +50,22 @@ jobs:
           curl -fsS http://localhost:8090/metrics | grep -q '^pulsewatch_up{target="website"'
           docker logs pw
           docker rm -f pw
+      # SIGHUP reloads the mounted config (a directory, so the edited file shows in the container).
+      - name: config reload smoke test
+        run: |
+          mkdir conf
+          printf '%s\n' 'title: Before' 'listen: "0.0.0.0:8091"' 'targets:' \
+            '  - {name: Self, url: "http://127.0.0.1:8091/healthz", interval: 5s}' > conf/pulsewatch.yaml
+          docker run -d --name pw -p 8091:8091 -v "$PWD/conf:/etc/pulsewatch:ro" pulsewatch:ci
+          for i in $(seq 1 30); do curl -fsS http://localhost:8091/healthz && break; sleep 1; done
+          printf '%s\n' '  - {name: Second, url: "http://127.0.0.1:8091/healthz", interval: 5s}' >> conf/pulsewatch.yaml
+          sed -i 's/^title: Before$/title: After/' conf/pulsewatch.yaml
+          docker kill -s HUP pw
+          for i in $(seq 1 10); do curl -fsS http://localhost:8091/api/status | grep -q '"title": "After"' && break; sleep 1; done
+          docker logs pw
+          curl -fsS http://localhost:8091/api/status | grep -q '"name": "Second"'
+          docker logs pw 2>&1 | grep -q 'msg="config reloaded" targets=2 added=\[Second\]'
+          docker rm -f pw
 
   # This workflow checked by workflow-guard (https://github.com/Gallileee/workflow-guard).
   workflow-guard:

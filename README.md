@@ -69,6 +69,11 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
 - **History:** the last 60 checks and hourly totals for 90 days, per target. It's saved to a
   JSON file every minute and on shutdown, written to a temporary file and renamed so a crash
   can't corrupt it. A file that can't be read is moved aside, not overwritten.
+- **Config reload:** `kill -HUP <pid>` (or `docker kill -s HUP <container>`) reads the config
+  file again without a restart. Targets, alerts, maintenance windows, the title and the
+  incident settings change; the history, open incidents, failure streaks, metric counters and
+  open status pages carry on. A config with an error is logged and the running one stays.
+  `listen` and `data_file` still need a restart (the log says so).
 - **Status page:**
   - **Contents:** an overall banner, then per target its status, last message, uptime for
     24 hours, 7 days and 90 days, 90 daily bars (each with a tooltip) and a response-time line.
@@ -167,6 +172,13 @@ alerts without a mail account, run [Mailpit](https://mailpit.axllent.org/)
 (`docker run -p 8025:8025 -p 1025:1025 axllent/mailpit`) and point an email alert at
 `smtp: localhost:1025` with `security: none`; the emails show up on http://localhost:8025.
 
+After editing the config, reload it in place: `kill -HUP $(pidof pulsewatch)`, or
+`docker compose kill -s HUP pulsewatch`. The log says what changed:
+
+```
+level=INFO msg="config reloaded" targets=3 added=[Extra] removed=[] alerts=0 maintenance=1
+```
+
 ### Free hosting on GitHub Actions and Pages
 
 Pulsewatch doesn't have to run all the time. `pulsewatch -once` checks every target once,
@@ -244,6 +256,13 @@ Some decisions:
   metrics and the incident tracker see it. So the history stays right if the window is later
   removed from the config, and the tracker simply never sees the planned failures: a failure
   streak neither grows nor resets, and an incident from before the window stays open.
+- **A reload replaces the monitor, not the state around it.** On SIGHUP the new config is
+  read and its checks built first; if that fails, nothing has changed. Then the old monitor
+  is stopped and waited for, so its incident trackers have written their last state to the
+  store, and a new one is built from the new config on the same store, metrics, alert
+  dispatcher and event broker. The trackers restore from the store, exactly as after a
+  restart. One goroutine owns the monitor, so a reload can't race the shutdown; the web
+  server swaps its title, targets and windows under a lock.
 - **Only one dependency,** `gopkg.in/yaml.v3`. Everything else is the standard library.
 
 ## Development
@@ -268,8 +287,12 @@ smoke test of the demo inside it. The workflow itself is checked by
 - Email alerts are plain text, one email per incident change, sent with `AUTH PLAIN` only
   (what Gmail app passwords, Fastmail, Mailgun and most providers accept); no OAuth2 login,
   no HTML. Each alert goes to every recipient in one email, so recipients see each other.
-- Maintenance windows come from the config, so changing them means a restart (or the next
-  `-once` run). A window removed from the config also leaves the history and the calendar.
+- Maintenance windows come from the config, so changing them means a reload (SIGHUP), a
+  restart or the next `-once` run. A window removed from the config also leaves the history
+  and the calendar.
+- Windows has no SIGHUP, so there the config only changes with a restart. A target removed
+  by a reload (or a restart) while it has an open incident leaves that incident open in the
+  history. Renaming a target gives it a new ID, so its history starts over.
   Windows don't repeat (no "every Sunday 02:00").
 
 ## License

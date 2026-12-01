@@ -64,3 +64,45 @@ func TestQuote(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 }
+
+func TestSetTargetsKeepsTheCounters(t *testing.T) {
+	m := New("v1", []Target{{ID: "web", Name: "Web", Type: "http"}, {ID: "old", Name: "Old", Type: "http"}})
+	m.Observe(check.Result{TargetID: "web", Status: check.Up, Latency: time.Millisecond})
+	m.Observe(check.Result{TargetID: "old", Status: check.Up, Latency: time.Millisecond})
+	m.SetTargets([]Target{{ID: "db", Name: "Database", Type: "tls"}, {ID: "web", Name: "Website", Type: "http"}})
+	m.Observe(check.Result{TargetID: "web", Status: check.Up, Latency: time.Millisecond})
+	m.Observe(check.Result{TargetID: "db", Status: check.Up, Latency: time.Millisecond})
+	m.Observe(check.Result{TargetID: "old", Status: check.Up, Latency: time.Millisecond}) // a late result
+
+	var b strings.Builder
+	if _, err := m.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		`pulsewatch_checks_total{target="web",status="up"} 2`,
+		`pulsewatch_up{target="web",name="Website",type="http"} 1`,
+		`pulsewatch_checks_total{target="db",status="up"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %s in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `target="old"`) {
+		t.Error("the removed target is still listed")
+	}
+	if strings.Index(out, `pulsewatch_up{target="db"`) > strings.Index(out, `pulsewatch_up{target="web"`) {
+		t.Error("not in the new order")
+	}
+
+	// Back in the config later: it starts from zero, like any new target.
+	m.SetTargets([]Target{{ID: "old", Name: "Old", Type: "http"}})
+	m.Observe(check.Result{TargetID: "old", Status: check.Up, Latency: time.Millisecond})
+	b.Reset()
+	if _, err := m.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	if want := `pulsewatch_checks_total{target="old",status="up"} 1`; !strings.Contains(b.String(), want) {
+		t.Errorf("no %s in\n%s", want, b.String())
+	}
+}

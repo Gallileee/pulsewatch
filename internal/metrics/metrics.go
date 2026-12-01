@@ -45,11 +45,28 @@ type Metrics struct {
 // New registers the targets (in the order the output lists them).
 func New(version string, targets []Target) *Metrics {
 	m := &Metrics{version: version, targets: map[string]*series{}}
+	m.SetTargets(targets)
+	return m
+}
+
+// SetTargets replaces the targets after a config reload. A target that stays keeps its
+// counters (Prometheus counters only go back to zero when the process restarts) and takes its
+// new name and type; a removed one disappears from the output.
+func (m *Metrics) SetTargets(targets []Target) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kept := make(map[string]*series, len(targets))
+	m.order = m.order[:0]
 	for _, t := range targets {
-		m.targets[t.ID] = &series{target: t, checks: map[check.Status]uint64{}, buckets: make([]uint64, len(Buckets))}
+		s := m.targets[t.ID]
+		if s == nil {
+			s = &series{checks: map[check.Status]uint64{}, buckets: make([]uint64, len(Buckets))}
+		}
+		s.target = t
+		kept[t.ID] = s
 		m.order = append(m.order, t.ID)
 	}
-	return m
+	m.targets = kept
 }
 
 // Observe counts a check.
