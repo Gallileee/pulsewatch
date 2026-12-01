@@ -2,6 +2,8 @@
 
 ## 2026-12-01 (scheduled run): config reload on SIGHUP
 
+Released as v0.6.0 on 2026-12-01 at the owner's OK.
+
 Why: next step 3, the one with the most engineering in it, and more useful since maintenance
 windows live in the config: announcing a window meant a restart, and a restart drops the live
 page streams and re-runs every check. Hot reload is what Prometheus, nginx and Caddy offer
@@ -261,4 +263,3 @@ Verified locally:
 3. Close the open incident of a target removed by a reload or restart ("target removed from
    the config") instead of leaving it open in the history.
 4. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.
-5. Release v0.6.0 with the config reload (needs the owner's OK).
