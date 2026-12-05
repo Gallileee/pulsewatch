@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	_ "time/tzdata" // time zones for repeating maintenance, also where the system has none
 
 	"gopkg.in/yaml.v3"
 )
@@ -112,13 +113,104 @@ type Maintenance struct {
 	Targets []string `yaml:"targets"`
 	// Note says more on the status page (what changes, whom to ask).
 	Note string `yaml:"note"`
+	// Repeat is "daily" or "weekly": Start and End are then the first time, and it comes back
+	// at the same time of day (and weekday) for good. Empty is once.
+	Repeat string `yaml:"repeat"`
+	// TimeZone (an IANA name such as Europe/Prague) keeps a repeating window at the same local
+	// time across daylight saving changes. Without it, the offset written in Start is kept.
+	TimeZone string `yaml:"time_zone"`
 	// TargetIDs are the covered targets' IDs, filled in from Targets.
 	TargetIDs []string `yaml:"-"`
+	// zone is TimeZone loaded, or nil.
+	zone *time.Location
 }
 
-// Active reports whether the window is going on at t: from Start up to, not including, End.
+// Repeats.
+const (
+	RepeatDaily  = "daily"
+	RepeatWeekly = "weekly"
+)
+
+// period is the days between two times of a repeating window; 0 for a one-off.
+func (w Maintenance) period() int {
+	switch w.Repeat {
+	case RepeatDaily:
+		return 1
+	case RepeatWeekly:
+		return 7
+	}
+	return 0
+}
+
+// nth is the window's n-th time (the first is 0), as a one-off window. Its start is the
+// same wall-clock time, n periods of days after Start, in TimeZone (or Start's own offset);
+// it lasts as long as the first.
+func (w Maintenance) nth(n int) Maintenance {
+	first := w.Start.Time
+	if w.zone != nil {
+		first = first.In(w.zone)
+	} else {
+		// When the written offset matches the machine's zone, time.Parse puts Start in that
+		// zone, which would follow its daylight saving: keep just the offset written.
+		_, offset := first.Zone()
+		first = first.In(time.FixedZone("", offset))
+	}
+	start := first.AddDate(0, 0, n*w.period())
+	one := w
+	one.Repeat, one.Start, one.End = "", Time{start}, Time{start.Add(w.End.Sub(w.Start.Time))}
+	return one
+}
+
+// Occurrences are the times of the window that overlap [from, to), oldest first; a one-off
+// window is its only time. limit caps how many come back.
+func (w Maintenance) Occurrences(from, to time.Time, limit int) []Maintenance {
+	var out []Maintenance
+	if w.period() == 0 {
+		if w.End.After(from) && w.Start.Before(to) {
+			out = append(out, w)
+		}
+		return out
+	}
+	// Start a little early: daylight saving moves a time by an hour, never by a day.
+	day := 24 * time.Hour * time.Duration(w.period())
+	n := max(0, int(from.Sub(w.End.Time)/day)-1)
+	for ; len(out) < limit; n++ {
+		one := w.nth(n)
+		if !one.Start.Before(to) {
+			break
+		}
+		if one.End.After(from) {
+			out = append(out, one)
+		}
+	}
+	return out
+}
+
+// At is the window's time going on at t, if any.
+func (w Maintenance) At(t time.Time) (Maintenance, bool) {
+	for _, one := range w.Occurrences(t, t.Add(time.Nanosecond), 1) {
+		return one, true
+	}
+	return Maintenance{}, false
+}
+
+// Next is the window's time going on at t, or else the next one; false when it's all over.
+func (w Maintenance) Next(t time.Time) (Maintenance, bool) {
+	if w.period() == 0 {
+		return w, t.Before(w.End.Time)
+	}
+	if t.Before(w.Start.Time) {
+		return w.nth(0), true
+	}
+	// One starts within a period (and the hour daylight saving can add).
+	return w.Occurrences(t, t.Add(24*time.Hour*time.Duration(w.period()+1)), 1)[0], true
+}
+
+// Active reports whether the window (or one of its times) is going on at t: from Start up to,
+// not including, End.
 func (w Maintenance) Active(t time.Time) bool {
-	return !t.Before(w.Start.Time) && t.Before(w.End.Time)
+	_, ok := w.At(t)
+	return ok
 }
 
 // Covers reports whether the window includes the target.
@@ -126,11 +218,15 @@ func (w Maintenance) Covers(id string) bool {
 	return len(w.TargetIDs) == 0 || slices.Contains(w.TargetIDs, id)
 }
 
-// InMaintenance is the first window that covers the target at t, if any.
+// InMaintenance is the first window that covers the target at t, if any: for a repeating
+// window, its time going on at t.
 func InMaintenance(windows []Maintenance, id string, t time.Time) (Maintenance, bool) {
 	for _, w := range windows {
-		if w.Active(t) && w.Covers(id) {
-			return w, true
+		if !w.Covers(id) {
+			continue
+		}
+		if one, ok := w.At(t); ok {
+			return one, true
 		}
 	}
 	return Maintenance{}, false
@@ -310,6 +406,10 @@ func (c *Config) defaults() {
 		for _, name := range w.Targets {
 			w.TargetIDs = append(w.TargetIDs, Slug(name))
 		}
+		w.zone = nil
+		if w.TimeZone != "" && w.TimeZone != "Local" {
+			w.zone, _ = time.LoadLocation(w.TimeZone) // nil: validate says so
+		}
 	}
 }
 
@@ -414,6 +514,20 @@ func (c *Config) validate() error {
 			add("%s: end must be after start", where)
 		case w.End.Sub(w.Start.Time) > MaxMaintenance:
 			add("%s: lasts longer than %s; split it, or fix what needs that long", where, "7 days")
+		case w.period() > 0 && w.End.Sub(w.Start.Time) >= 24*time.Hour*time.Duration(w.period()):
+			add("%s: a %s window must end before it starts again", where, w.Repeat)
+		}
+		switch w.Repeat {
+		case "", RepeatDaily, RepeatWeekly:
+		default:
+			add("%s: repeat %q isn't daily or weekly", where, w.Repeat)
+		}
+		if w.TimeZone != "" {
+			if w.Repeat == "" {
+				add("%s: time_zone is for repeating windows (a one-off has its offset in start)", where)
+			} else if w.zone == nil {
+				add("%s: time_zone %q isn't a time zone like Europe/Prague", where, w.TimeZone)
+			}
 		}
 		for j, id := range w.TargetIDs {
 			if !seen[id] {

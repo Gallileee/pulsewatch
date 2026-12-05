@@ -1,5 +1,55 @@
 # Progress log
 
+## 2026-12-05 (same scheduled run): repeating maintenance windows
+
+Why: next step 2. Routine work (a weekly backup, a nightly restart) meant a new window in the
+config every week; with reload editing is cheap, but forgetting one still pages people for a
+planned failure. "Every Sunday 02:00" is what Statuspage and Uptime Kuma call recurring
+maintenance.
+
+Acceptance criteria:
+- `repeat: daily | weekly` on a window: start and end are its first time; it comes back at the
+  same time, for good. `time_zone` (IANA) keeps the local time across daylight saving; without
+  it the offset written in `start` is kept (not the machine's zone).
+- A failure during any of its times is maintenance (no incident, no alert); between them,
+  failures count.
+- The page shows the current or next time with "Every Sunday" (or "Every day, 02:00
+  Europe/Prague" with a zone); past times aren't put in the history. `status.json` has
+  `"repeat"`. `maintenance.ics` lists the times from 30 days back to 90 days ahead.
+- Config errors: unknown repeat, a window as long as its period, a bad `time_zone`, a
+  `time_zone` on a one-off window.
+
+Done:
+- `config.Maintenance`: `Repeat`, `TimeZone`, `nth`, `Occurrences(from, to, limit)`, `At`,
+  `Next`; `Active` and `InMaintenance` use them (InMaintenance returns the concrete time, so
+  "until …" on a target is right). `time/tzdata` embedded so zones work anywhere.
+- `web`: `MaintenanceView.Repeat` / `RepeatText` (`repeatText`), the template line; the
+  calendar expands repeating windows (at most 130 events each).
+- README (feature, calendar, config example, limits), example config, CHANGELOG.
+- Tests: `config/repeat_test.go` (DST in Prague both ways, fixed offset even with the machine
+  in Prague, range/limit/far future, At/Next/InMaintenance, daily, validation),
+  `web/repeat_test.go` (view, page, JSON, calendar, repeatText), a monitor test.
+
+Found by the tests: `Next` long before the first time panicked (fixed), and `time.Parse` puts
+a time whose offset matches the machine's zone into that zone, so a "fixed offset" window
+followed Prague's daylight saving on this machine only (fixed with `time.FixedZone`; the test
+swaps `time.Local` so CI in UTC catches it too).
+
+Verified:
+- `go vet`, `gofmt -l`, `go test -count=1 ./...` pass (Windows, Go 1.27.4).
+- Mutation check: 13/14 killed, then the zone survivor (it passed only because this machine
+  is in Prague) was killed after pinning `time.Local` in the test; the last survivor was a
+  redundant branch in `maintenanceViews`, removed.
+- Real binary (`-once -site`) with a weekly Prague window and a daily one: the failing target
+  was recorded as maintenance, the page said "Every day · 5 Dec 2026, 00:00–23:30 UTC" and
+  "Every Sunday · 6 Dec 2026, 01:00–02:00 UTC" (02:00 CET), the calendar had 138 events.
+  Screenshots (Playwright + Edge) light/dark 390 px and 1200 px, no horizontal scroll. The
+  README's config example loads.
+
+Decisions: expanded events instead of an RRULE in the calendar (exact across DST without a
+VTIMEZONE; subscribed calendars refresh hourly). No `until` and no skipping one time: remove
+the window or add a one-off for changes.
+
 ## 2026-12-05 (scheduled run): closing the incident of a removed target
 
 Why: next step 3, a correctness bug. Taking a target that was down out of the config (a
@@ -296,6 +346,6 @@ Verified locally:
 1. A Discord (or email) alert from the Actions run: needs a repository secret, so the owner
    adds `DISCORD_WEBHOOK_URL` and the alert goes into `deploy/status.yaml`. Then send one
    real email through a provider to check delivery.
-2. Repeating maintenance windows ("every Sunday 02:00 for 1 h", an RRULE in the calendar):
-   with reload, editing windows is now cheap, so a weekly one is the next gap.
+2. Notify when maintenance starts and ends (an optional alert per window, so a team channel
+   knows the planned failures are planned), now that windows repeat without anyone editing.
 3. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.

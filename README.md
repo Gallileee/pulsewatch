@@ -48,9 +48,17 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   those announced, marks the target ("Planned maintenance: …, until …") and the daily bar, and
   the banner says "Maintenance in progress" unless something is really down. Windows that
   ended in the last 90 days are listed with the incidents ("Maintenance completed").
+- **Repeating maintenance:** `repeat: daily` or `repeat: weekly` makes a window come back at
+  the same time for good (the start and end are its first time). With `time_zone:
+  Europe/Prague` it stays at 02:00 local time across daylight saving changes; without one,
+  the offset written in `start` is kept. The page shows its current or next time ("Every
+  Sunday, 02:00 Europe/Prague · 6 Dec 2026, 01:00–02:00 UTC"); its past times aren't listed
+  in the history, since they're routine.
 - **Maintenance calendar:** `maintenance.ics` is every window as an iCalendar feed. Subscribe
   to it in Google Calendar, Outlook or Apple Calendar and planned downtime shows up there
-  (as free time, refreshed hourly); editing a window's note updates its event in place.
+  (as free time, refreshed hourly); editing a window's note updates its event in place. A
+  repeating window is listed as its times from 30 days ago to 90 days ahead, each an event in
+  UTC (no RRULE, so daylight saving needs no time zone definitions in the feed).
 - **Alerts** go out when an incident opens or is resolved:
   - **Formats:** a Discord or Slack message, the whole incident as JSON to any webhook, or an
     email.
@@ -150,6 +158,11 @@ maintenance:
     end: 2026-11-24T23:30:00Z      # at most 7 days after the start
     targets: [Market Pulse]        # names; leave out to cover every target
     note: Search may be slow for a few minutes.
+  - title: Weekly backups
+    start: "2026-11-29T02:00:00+01:00"   # the first time
+    end: "2026-11-29T03:00:00+01:00"
+    repeat: weekly                 # or daily; it must end before it starts again
+    time_zone: Europe/Prague       # optional: keep 02:00 local time all year
 ```
 
 [examples/pulsewatch.yaml](examples/pulsewatch.yaml) is a complete file. The config is
@@ -295,7 +308,9 @@ smoke test of the demo inside it. The workflow itself is checked by
   and the calendar.
 - Windows has no SIGHUP, so there the config only changes with a restart. Renaming a target
   gives it a new ID, so its history starts over (and an open incident of the old name is
-  closed as removed). Maintenance windows don't repeat (no "every Sunday 02:00").
+  closed as removed).
+- Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
+  date (remove them from the config), and can't skip one time.
 
 ## License
 

@@ -84,7 +84,12 @@ type MaintenanceView struct {
 	// Targets are the names of the covered targets; empty means all of them.
 	Targets []string `json:"targets"`
 	Active  bool     `json:"active"`
-	When    string   `json:"-"`
+	// Repeat is "daily" or "weekly" for a repeating window, whose Start and End are then its
+	// time going on now or the next one.
+	Repeat string `json:"repeat,omitempty"`
+	When   string `json:"-"`
+	// RepeatText says when it comes back: "Every day", "Every Sunday".
+	RepeatText string `json:"-"`
 }
 
 // IncidentView is one line of the incident history.
@@ -175,12 +180,18 @@ func maintenanceViews(windows []config.Maintenance, targets []config.Target, now
 	out := []MaintenanceView{}
 	past = []MaintenanceView{}
 	for _, w := range windows {
+		repeat := w.Repeat
+		if repeat != "" {
+			// Only its current or next time; the routine ones that ended aren't history.
+			w, _ = w.Next(now)
+		}
 		v := MaintenanceView{Title: w.Title, Note: w.Note, Start: w.Start.Time, End: w.End.Time,
-			Targets: []string{}, Active: w.Active(now), When: span(w.Start.Time, w.End.Time)}
+			Targets: []string{}, Active: w.Active(now), When: span(w.Start.Time, w.End.Time), Repeat: repeat}
 		for _, id := range w.TargetIDs {
 			v.Targets = append(v.Targets, cmp.Or(names[id], id))
 		}
-		switch {
+		v.RepeatText = repeatText(repeat, w)
+		switch { // a repeating window's time always ends after now
 		case now.Before(w.End.Time):
 			out = append(out, v)
 		case now.Sub(w.End.Time) <= DaysShown*24*time.Hour:
@@ -198,6 +209,27 @@ func maintenanceViews(windows []config.Maintenance, targets []config.Target, now
 		return a.Start.Compare(b.Start)
 	})
 	return out, past
+}
+
+// repeatText says when a repeating window comes back. The page writes times in UTC, so the
+// weekday is UTC's too; with a time_zone, whose UTC time moves with daylight saving, the
+// local time is named as well: "Every Sunday, 02:00 Europe/Prague".
+func repeatText(repeat string, w config.Maintenance) string {
+	start := w.Start.UTC()
+	if w.TimeZone != "" {
+		start = w.Start.Time // the time in its zone, as Next gives it
+	}
+	text := "Every day"
+	if repeat == config.RepeatWeekly {
+		text = "Every " + start.Weekday().String()
+	}
+	switch {
+	case repeat == "":
+		return ""
+	case w.TimeZone != "":
+		text += ", " + start.Format("15:04") + " " + w.TimeZone
+	}
+	return text
 }
 
 // span writes a time range in UTC: "24 Nov 2026, 22:00–23:30 UTC" within a day, otherwise
