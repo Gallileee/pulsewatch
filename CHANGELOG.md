@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Repeating maintenance windows:** `repeat: daily` or `repeat: weekly` on a window, with an
+  optional `time_zone` (IANA name) that keeps it at the same local time across daylight
+  saving. Failures during any of its times are maintenance, the page shows its current or
+  next time with "Every Sunday, 02:00 Europe/Prague", `status.json` has `"repeat"`, and
+  `maintenance.ics` lists its times from 30 days back to 90 days ahead. Config errors for an
+  unknown repeat, a window as long as its period, and a bad or misplaced `time_zone`.
+
 - **A removed target's open incident is closed.** Taking a target that is down out of the
   config (by a reload, a restart or the next `-once` run) used to leave its incident
   "Ongoing" in the history forever, since no check would ever resolve it. It's now closed at

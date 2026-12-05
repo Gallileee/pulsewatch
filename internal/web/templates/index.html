@@ -46,7 +46,7 @@
     <li class="window{{if .Active}} window-active{{end}}">
       <p><strong>{{.Title}}</strong>
         {{if .Active}}<span class="pill pill-maintenance">In progress</span>{{else}}<span class="pill">Scheduled</span>{{end}}</p>
-      <p class="muted"><time datetime="{{iso .Start}}">{{.When}}</time> ·
+      <p class="muted">{{with .RepeatText}}{{.}} · {{end}}<time datetime="{{iso .Start}}">{{.When}}</time> ·
         {{if .Targets}}{{range $i, $name := .Targets}}{{if $i}}, {{end}}{{$name}}{{end}}{{else}}All services{{end}}</p>
       {{if .Note}}<p>{{.Note}}</p>{{end}}
     </li>

@@ -10,9 +10,20 @@ import (
 	"github.com/Gallileee/pulsewatch/internal/config"
 )
 
+// Repeating windows are in the calendar from this long ago to this far ahead, each time as
+// its own event, at most calendarLimit of them per window.
+const (
+	calendarPast  = 30 * 24 * time.Hour
+	calendarAhead = 90 * 24 * time.Hour
+	calendarLimit = 130
+)
+
 // Calendar writes the maintenance windows as an iCalendar feed (RFC 5545), so people can
 // subscribe to maintenance.ics and see planned downtime in their own calendar. Every window
 // in the config is in it, the ended ones too, so a calendar keeps them after they're over.
+// A repeating window is written as its times from 30 days ago to 90 days ahead rather than
+// one event with an RRULE: each is then exactly right across daylight saving changes without
+// a VTIMEZONE, and a subscribed calendar fetches the next ones as time goes on.
 func Calendar(title string, windows []config.Maintenance, targets []config.Target, now time.Time) []byte {
 	names := map[string]string{}
 	for _, t := range targets {
@@ -31,7 +42,15 @@ func Calendar(title string, windows []config.Maintenance, targets []config.Targe
 	// RFC 7986, and the older name Outlook reads: check for new windows every hour.
 	line("REFRESH-INTERVAL;VALUE=DURATION", "PT1H")
 	line("X-PUBLISHED-TTL", "PT1H")
+	var times []config.Maintenance
 	for _, w := range windows {
+		if w.Repeat == "" {
+			times = append(times, w)
+		} else {
+			times = append(times, w.Occurrences(now.Add(-calendarPast), now.Add(calendarAhead), calendarLimit)...)
+		}
+	}
+	for _, w := range times {
 		covered := "All services"
 		if len(w.TargetIDs) > 0 {
 			list := make([]string, len(w.TargetIDs))

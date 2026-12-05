@@ -117,3 +117,26 @@ func TestOpenIncidentStaysOpenThroughMaintenance(t *testing.T) {
 		t.Errorf("incident %+v (open %v), alerts %d", open, ok, len(sent.sent))
 	}
 }
+
+func TestRepeatingMaintenanceCoversEachTime(t *testing.T) {
+	clk := clock.NewFake(t0)
+	checker := &scripted{clk: clk, statuses: []check.Status{check.Down}}
+	mon, sent, _ := setup(t, checker)
+	mon.Clock = clk
+	// Every day for 10 minutes, first set up a week ago.
+	daily := window(-7*24*time.Hour, -7*24*time.Hour+10*time.Minute, "a")
+	daily.Repeat = config.RepeatDaily
+	mon.Maintenance = []config.Maintenance{daily}
+
+	mon.CheckOnce(context.Background(), mon.Targets[0])
+	mon.CheckOnce(context.Background(), mon.Targets[0])
+	if last, _ := mon.Store.Last("a"); last.Status != check.Maintenance || len(sent.sent) != 0 {
+		t.Fatalf("during today's time: %+v, alerts %+v", last, sent.sent)
+	}
+	clk.Set(t0.Add(10 * time.Minute)) // today's is over
+	mon.CheckOnce(context.Background(), mon.Targets[0])
+	mon.CheckOnce(context.Background(), mon.Targets[0])
+	if len(sent.sent) != 1 || sent.sent[0].Kind != notify.KindDown {
+		t.Errorf("between the times: alerts %+v", sent.sent)
+	}
+}
