@@ -19,6 +19,7 @@ import (
 
 	"github.com/Gallileee/pulsewatch/internal/clock"
 	"github.com/Gallileee/pulsewatch/internal/config"
+	"github.com/Gallileee/pulsewatch/internal/incident"
 	"github.com/Gallileee/pulsewatch/internal/notify"
 	"github.com/Gallileee/pulsewatch/internal/store"
 )
@@ -306,5 +307,97 @@ func TestTargetChanges(t *testing.T) {
 	}
 	if added, removed := targetChanges(old, old); added != nil || removed != nil {
 		t.Errorf("no change: added %v, removed %v", added, removed)
+	}
+}
+
+func TestRemovingADownTargetClosesItsIncident(t *testing.T) {
+	base := services(t)
+	hook := &webhook{}
+	hookServer := httptest.NewServer(hook)
+	defer hookServer.Close()
+	t.Setenv("BASE", base)
+	t.Setenv("HOOK", hookServer.URL)
+
+	var log lockedBuffer
+	// Checks are stamped with the real time, so the fake clock starts there.
+	clk := clock.NewFake(time.Now())
+	r, err := newRunner(parse(t, `
+incidents: {failures_to_open: 1, successes_to_resolve: 1}
+alerts:
+  - {name: Hook, format: webhook, url: "${HOOK}"}
+targets:
+  - {name: Legacy, url: "${BASE}/down"}
+  - {name: Website, url: "${BASE}/ok"}
+`), store.New(), "test", clk, slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.start(stopped)
+	checkAll(r)
+	r.dispatcher.Wait()
+	open, ok := r.store.OpenIncident("legacy")
+	if !ok {
+		t.Fatal("no incident for Legacy")
+	}
+
+	clk.Set(open.Started.Add(30 * time.Minute))
+	if err := r.reload(stopped, parse(t, `
+incidents: {failures_to_open: 1, successes_to_resolve: 1}
+alerts:
+  - {name: Hook, format: webhook, url: "${HOOK}"}
+targets:
+  - {name: Website, url: "${BASE}/ok"}
+`)); err != nil {
+		t.Fatal(err)
+	}
+	r.stop()
+	if _, ok := r.store.OpenIncident("legacy"); ok {
+		t.Fatal("the removed target's incident is still open")
+	}
+	closed := r.store.Incidents()[0]
+	if closed.ID != open.ID || !closed.Removed || !closed.Resolved.Equal(open.Started.Add(30*time.Minute)) {
+		t.Errorf("closed incident: %+v", closed)
+	}
+	if !strings.Contains(log.String(), "its open incident is closed") || !strings.Contains(log.String(), "target=legacy") {
+		t.Errorf("log:\n%s", log.String())
+	}
+	r.dispatcher.Wait()
+	for _, a := range hook.received() {
+		if a.Kind != notify.KindDown {
+			t.Errorf("an alert after the removal: %+v", a)
+		}
+	}
+	page := get(t, r.site.Handler(), "/")
+	for _, want := range []string{`class="pill pill-closed"`, "down for 30m", "removed from the monitoring"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page has no %q", want)
+		}
+	}
+}
+
+func TestStartingWithoutADownTargetClosesItsIncident(t *testing.T) {
+	st := store.New()
+	st.SaveIncident(incident.Incident{ID: "legacy-1", TargetID: "legacy", TargetName: "Legacy", Started: t0.Add(-time.Hour), Checks: 3})
+	st.SetTracker("legacy", incident.State{Failures: 3})
+	var log lockedBuffer
+	t.Setenv("BASE", services(t))
+	_, err := newRunner(parse(t, `
+targets:
+  - {name: Website, url: "${BASE}/ok"}
+`), st, "test", clock.NewFake(t0), slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc := st.Incidents()[0]
+	if inc.Open() || !inc.Removed || !inc.Resolved.Equal(t0) {
+		t.Errorf("after a restart without the target: %+v", inc)
+	}
+	if _, ok := st.Tracker("legacy"); ok {
+		t.Error("the removed target's tracker is kept")
+	}
+	if !strings.Contains(log.String(), "target=legacy") {
+		t.Errorf("log:\n%s", log.String())
 	}
 }

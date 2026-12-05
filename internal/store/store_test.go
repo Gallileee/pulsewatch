@@ -144,12 +144,48 @@ func TestForget(t *testing.T) {
 	s := New()
 	s.Record(res(t0, check.Up, 1))
 	s.Record(check.Result{TargetID: "gone", At: t0, Status: check.Up})
-	s.Forget([]string{"web"})
+	if closed := s.Forget([]string{"web"}, t0); len(closed) != 0 {
+		t.Errorf("closed %+v with no incidents", closed)
+	}
 	if _, ok := s.Last("gone"); ok {
 		t.Error("gone is kept")
 	}
 	if _, ok := s.Last("web"); !ok {
 		t.Error("web is forgotten")
+	}
+}
+
+func TestForgetClosesTheOpenIncidentsOfRemovedTargets(t *testing.T) {
+	s := New()
+	earlier := t0.Add(-time.Hour)
+	s.SaveIncident(incident.Incident{ID: "gone-1", TargetID: "gone", Started: t0.Add(-2 * time.Hour), Resolved: &earlier})
+	s.SaveIncident(incident.Incident{ID: "gone-2", TargetID: "gone", Started: t0.Add(-10 * time.Minute)})
+	s.SaveIncident(incident.Incident{ID: "web-1", TargetID: "web", Started: t0.Add(-5 * time.Minute)})
+	// No series and no tracker: the history file may hold only the incident.
+	s.SaveIncident(incident.Incident{ID: "late-1", TargetID: "late", Started: t0.Add(time.Minute)})
+
+	closed := s.Forget([]string{"web"}, t0)
+	if len(closed) != 2 || closed[0].ID != "gone-2" || closed[1].ID != "late-1" {
+		t.Fatalf("closed %+v", closed)
+	}
+	byID := map[string]incident.Incident{}
+	for _, inc := range s.Incidents() {
+		byID[inc.ID] = inc
+	}
+	if inc := byID["gone-2"]; inc.Open() || !inc.Removed || !inc.Resolved.Equal(t0) {
+		t.Errorf("gone-2: %+v", inc)
+	}
+	if inc := byID["late-1"]; !inc.Resolved.Equal(inc.Started) {
+		t.Errorf("an incident that started after now (a clock jump) ends at %v, started %v", inc.Resolved, inc.Started)
+	}
+	if inc := byID["gone-1"]; inc.Removed || !inc.Resolved.Equal(earlier) {
+		t.Errorf("a resolved incident was changed: %+v", inc)
+	}
+	if inc := byID["web-1"]; !inc.Open() || inc.Removed {
+		t.Errorf("a kept target's incident was closed: %+v", inc)
+	}
+	if again := s.Forget([]string{"web"}, t0.Add(time.Hour)); len(again) != 0 {
+		t.Errorf("closed twice: %+v", again)
 	}
 }
 
@@ -220,7 +256,7 @@ func TestTrackersAreSavedAndForgotten(t *testing.T) {
 	if !ok || state.Failures != 1 || state.FirstFailure == nil || !state.FirstFailure.At.Equal(t0) {
 		t.Errorf("%+v", state)
 	}
-	loaded.Forget(nil)
+	loaded.Forget(nil, t0)
 	if _, ok := loaded.Tracker("web"); ok {
 		t.Error("kept the tracker of a removed target")
 	}

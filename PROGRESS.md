@@ -1,5 +1,43 @@
 # Progress log
 
+## 2026-12-05 (scheduled run): closing the incident of a removed target
+
+Why: next step 3, a correctness bug. Taking a target that was down out of the config (a
+reload, a restart or the next `-once` run) dropped its history and tracker but left its
+incident open: the history said "Ongoing · going on for 3d" forever, for a target that wasn't
+watched any more, and nothing could ever resolve it.
+
+Acceptance criteria:
+- When a target leaves the config while it has an open incident, the incident is closed at
+  that moment (never before it started, if the clock went back) and marked as removed.
+- The same on a reload, at start-up (restart) and in `-once` runs; resolved incidents and the
+  incidents of kept targets don't change, and a second pass closes nothing.
+- The history shows *Closed* (not *Resolved*), "down for …" and a note; `status.json` has
+  `"removed": true`. The log names it. No alert: "back up" would be untrue.
+
+Done:
+- `incident.Incident.Removed`; `store.Forget(keep, now)` closes and returns those incidents,
+  and now drops trackers of removed targets even when they have no series.
+- `runner.logClosed`, called from `newRunner` (start-up, `-once`) and `reload`.
+- Template: `pill-closed` (muted text on the grey pill, 5.3:1 in light mode), "down for", the
+  note. README (feature + limits) and CHANGELOG "Unreleased".
+- Tests: `TestForgetClosesTheOpenIncidentsOfRemovedTargets` (store), and in `cmd/pulsewatch`
+  `TestRemovingADownTargetClosesItsIncident` (reload, log, no alert, page) and
+  `TestStartingWithoutADownTargetClosesItsIncident` (restart).
+
+Verified:
+- `go vet ./...`, `gofmt -l .` clean, `go test ./...` all packages pass (Windows, Go 1.27.4).
+- Mutation check (scratch script, each restored): 9/9 killed (no closing, no clamp, no
+  `Removed`, closing resolved ones too, trackers kept, no log on reload, no log at start-up,
+  no pill, no note).
+- Real binary: `-once` with a refused-connection target opened an incident; a second `-once`
+  without it logged "its open incident is closed", wrote `"removed":true` and a static page.
+  Screenshots of that page (Playwright with Edge, the pane can't capture local files): light
+  and dark at 390 px and 1200 px, no horizontal scroll.
+
+Decision: no alert on removal. Whoever removed the target knows; a recovery alert would claim
+the service came back. Trade-off: other people who got the "down" alert hear nothing.
+
 ## 2026-12-01 (scheduled run): config reload on SIGHUP
 
 Released as v0.6.0 on 2026-12-01 at the owner's OK.
@@ -260,6 +298,4 @@ Verified locally:
    real email through a provider to check delivery.
 2. Repeating maintenance windows ("every Sunday 02:00 for 1 h", an RRULE in the calendar):
    with reload, editing windows is now cheap, so a weekly one is the next gap.
-3. Close the open incident of a target removed by a reload or restart ("target removed from
-   the config") instead of leaving it open in the history.
-4. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.
+3. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.

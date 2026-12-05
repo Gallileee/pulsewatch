@@ -254,17 +254,35 @@ func (s *Store) OpenIncident(id string) (incident.Incident, bool) {
 	return incident.Incident{}, false
 }
 
-// Forget drops the history of targets that aren't in keep (removed from the config); their
-// incidents stay.
-func (s *Store) Forget(keep []string) {
+// Forget drops the history of targets that aren't in keep (removed from the config). Their
+// incidents stay in the history, and one still open is closed at now as removed, since no
+// check will ever resolve it. It returns the incidents it closed.
+func (s *Store) Forget(keep []string, now time.Time) []incident.Incident {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id := range s.series {
 		if !slices.Contains(keep, id) {
 			delete(s.series, id)
+		}
+	}
+	for id := range s.trackers {
+		if !slices.Contains(keep, id) {
 			delete(s.trackers, id)
 		}
 	}
+	var closed []incident.Incident
+	for i := range s.incidents {
+		inc := &s.incidents[i]
+		if inc.Open() && !slices.Contains(keep, inc.TargetID) {
+			at := now
+			if at.Before(inc.Started) {
+				at = inc.Started // a clock that went back: never a negative duration
+			}
+			inc.Resolved, inc.Removed = &at, true
+			closed = append(closed, *inc)
+		}
+	}
+	return closed
 }
 
 type file struct {
