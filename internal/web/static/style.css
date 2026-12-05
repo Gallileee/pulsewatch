@@ -158,6 +158,7 @@ h3 { font-size: 1.05rem; margin: 0; }
 .pill-degraded { background: var(--degraded-soft); color: var(--degraded); }
 .pill-down { background: var(--down-soft); color: var(--down); }
 .pill-maintenance { background: var(--maint-soft); color: var(--maint); }
+.pill-closed { color: var(--muted); }
 
 .planned {
   margin: -4px 0 12px;

@@ -12,6 +12,7 @@ import (
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/clock"
 	"github.com/Gallileee/pulsewatch/internal/config"
+	"github.com/Gallileee/pulsewatch/internal/incident"
 	"github.com/Gallileee/pulsewatch/internal/metrics"
 	"github.com/Gallileee/pulsewatch/internal/monitor"
 	"github.com/Gallileee/pulsewatch/internal/notify"
@@ -45,7 +46,7 @@ func newRunner(cfg *config.Config, st *store.Store, version string, clk clock.Cl
 	if err != nil {
 		return nil, err
 	}
-	st.Forget(targetIDs(cfg))
+	closed := st.Forget(targetIDs(cfg), clk.Now())
 	r := &runner{
 		cfg: cfg, store: st, metrics: metrics.New(version, described(cfg)),
 		dispatcher: &notify.Dispatcher{Log: log, Notifiers: notifiersFor(cfg)},
@@ -56,6 +57,7 @@ func newRunner(cfg *config.Config, st *store.Store, version string, clk clock.Cl
 		Title: cfg.Title, Targets: cfg.Targets, Maintenance: cfg.Maintenance, Store: st,
 		Metrics: r.metrics, Broker: r.broker, Clock: clk, Log: log,
 	}
+	r.logClosed(closed)
 	return r, nil
 }
 
@@ -123,7 +125,7 @@ func (r *runner) reload(ctx context.Context, next *config.Config) error {
 	// Stop first: the trackers' state in the store is final, and nothing sends alerts while
 	// the notifiers change.
 	r.stop()
-	r.store.Forget(targetIDs(next))
+	r.logClosed(r.store.Forget(targetIDs(next), r.clock.Now()))
 	r.metrics.SetTargets(described(next))
 	r.dispatcher.Notifiers = notifiersFor(next)
 	r.mon = r.monitorFor(next, checkers) // picks up the failure streaks and open incidents
@@ -149,6 +151,15 @@ func (r *runner) reloadFrom(ctx context.Context, load func() (*config.Config, er
 		return err
 	}
 	return r.reload(ctx, next)
+}
+
+// logClosed says which open incidents were closed because their target left the config. No
+// alert goes out: whoever removed the target knows, and "back up" would be untrue.
+func (r *runner) logClosed(closed []incident.Incident) {
+	for _, inc := range closed {
+		r.log.Warn("target removed from the config: its open incident is closed",
+			"target", inc.TargetID, "incident", inc.ID, "down_since", inc.Started)
+	}
 }
 
 func checkersFor(cfg *config.Config) ([]check.Checker, error) {

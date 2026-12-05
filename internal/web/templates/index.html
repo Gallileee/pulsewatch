@@ -96,10 +96,11 @@
     {{with .Incident}}
     <li class="incident {{if .Open}}incident-open{{end}}">
       <p><strong>{{.TargetName}}</strong>
-        {{if .Open}}<span class="pill pill-down">Ongoing</span>{{else}}<span class="pill pill-up">Resolved</span>{{end}}</p>
+        {{if .Open}}<span class="pill pill-down">Ongoing</span>{{else if .Removed}}<span class="pill pill-closed">Closed</span>{{else}}<span class="pill pill-up">Resolved</span>{{end}}</p>
       <p>{{.Cause}}</p>
       <p class="muted">Started <time datetime="{{iso .Started}}">{{clock .Started}}</time>
-        · {{if .Open}}going on for{{else}}lasted{{end}} {{.DurationText}} · {{.Checks}} failed checks</p>
+        · {{if .Open}}going on for{{else if .Removed}}down for{{else}}lasted{{end}} {{.DurationText}} · {{.Checks}} failed checks</p>
+      {{if .Removed}}<p class="muted">Closed when the target was removed from the monitoring, without a recovery.</p>{{end}}
     </li>
     {{end}}
     {{with .Maintenance}}

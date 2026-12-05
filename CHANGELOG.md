@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A removed target's open incident is closed.** Taking a target that is down out of the
+  config (by a reload, a restart or the next `-once` run) used to leave its incident
+  "Ongoing" in the history forever, since no check would ever resolve it. It's now closed at
+  that moment, shown as *Closed* with "down for …" and a note instead of *Resolved*, and
+  carries `"removed": true` in `status.json`. The log names it; no recovery alert goes out.
+
 ## v0.6.0 — config reload (2026-12-01)
 
 - **SIGHUP reloads the config** without a restart: `kill -HUP <pid>` or

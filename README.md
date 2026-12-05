@@ -73,7 +73,10 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   file again without a restart. Targets, alerts, maintenance windows, the title and the
   incident settings change; the history, open incidents, failure streaks, metric counters and
   open status pages carry on. A config with an error is logged and the running one stays.
-  `listen` and `data_file` still need a restart (the log says so).
+  `listen` and `data_file` still need a restart (the log says so). A target taken out of the
+  config while it's down has its incident closed then, marked *Closed* (not *Resolved*) in the
+  history and `"removed": true` in `status.json`, and logged; no alert goes out, since the
+  target never came back.
 - **Status page:**
   - **Contents:** an overall banner, then per target its status, last message, uptime for
     24 hours, 7 days and 90 days, 90 daily bars (each with a tooltip) and a response-time line.
@@ -290,10 +293,9 @@ smoke test of the demo inside it. The workflow itself is checked by
 - Maintenance windows come from the config, so changing them means a reload (SIGHUP), a
   restart or the next `-once` run. A window removed from the config also leaves the history
   and the calendar.
-- Windows has no SIGHUP, so there the config only changes with a restart. A target removed
-  by a reload (or a restart) while it has an open incident leaves that incident open in the
-  history. Renaming a target gives it a new ID, so its history starts over.
-  Windows don't repeat (no "every Sunday 02:00").
+- Windows has no SIGHUP, so there the config only changes with a restart. Renaming a target
+  gives it a new ID, so its history starts over (and an open incident of the old name is
+  closed as removed). Maintenance windows don't repeat (no "every Sunday 02:00").
 
 ## License
 

@@ -23,6 +23,9 @@ type Incident struct {
 	Cause       string `json:"cause"`
 	LastMessage string `json:"last_message"`
 	Checks      int    `json:"failed_checks"`
+	// Removed means it didn't end with a recovery: the target was taken out of the config
+	// while it was down, and Resolved is when Pulsewatch stopped watching it.
+	Removed bool `json:"removed,omitempty"`
 }
 
 // Open reports whether the incident is still going on.
