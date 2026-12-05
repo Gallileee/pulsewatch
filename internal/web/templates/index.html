@@ -81,7 +81,7 @@
     {{if .Spark}}
     <figure class="spark">
       <svg viewBox="0 0 240 40" preserveAspectRatio="none" aria-hidden="true"><path d="{{.Spark}}"/></svg>
-      <figcaption class="muted">Response time, last {{len .Recent}} checks (peak {{ms .SparkMax}})</figcaption>
+      <figcaption class="muted">Response time, last {{count (len .Recent) "check"}} (peak {{ms .SparkMax}})</figcaption>
     </figure>
     {{end}}
   </article>
@@ -99,7 +99,7 @@
         {{if .Open}}<span class="pill pill-down">Ongoing</span>{{else if .Removed}}<span class="pill pill-closed">Closed</span>{{else}}<span class="pill pill-up">Resolved</span>{{end}}</p>
       <p>{{.Cause}}</p>
       <p class="muted">Started <time datetime="{{iso .Started}}">{{clock .Started}}</time>
-        · {{if .Open}}going on for{{else if .Removed}}down for{{else}}lasted{{end}} {{.DurationText}} · {{.Checks}} failed checks</p>
+        · {{if .Open}}going on for{{else if .Removed}}down for{{else}}lasted{{end}} {{.DurationText}} · {{count .Checks "failed check"}}</p>
       {{if .Removed}}<p class="muted">Closed when the target was removed from the monitoring, without a recovery.</p>{{end}}
     </li>
     {{end}}

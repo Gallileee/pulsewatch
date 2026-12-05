@@ -349,3 +349,20 @@ func TestBadges(t *testing.T) {
 		t.Errorf("%s %v", data, err)
 	}
 }
+
+func TestCount(t *testing.T) {
+	for n, want := range map[int]string{0: "0 checks", 1: "1 check", 2: "2 checks"} {
+		if got := Count(n, "check"); got != want {
+			t.Errorf("Count(%d) = %q", n, got)
+		}
+	}
+	if v := dayView(store.Day{Date: now, Checks: 1, Good: 1}); v.Label != "21 Nov 2026: 100 % up (1 check)" {
+		t.Errorf("label %q", v.Label)
+	}
+	st := store.New()
+	st.SaveIncident(incident.Incident{ID: "a-1", TargetID: "api", TargetName: "API", Started: now.Add(-time.Minute), Checks: 1})
+	s, _ := newServer(st)
+	if body := get(t, s.Handler(), "/").Body.String(); !strings.Contains(body, "· 1 failed check</p>") {
+		t.Error("no \"1 failed check\" on the page")
+	}
+}

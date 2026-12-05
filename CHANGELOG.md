@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- "1 failed check" (and "1 check" in a day's tooltip) instead of "1 failed checks".
 - **Repeating maintenance windows:** `repeat: daily` or `repeat: weekly` on a window, with an
   optional `time_zone` (IANA name) that keeps it at the same local time across daylight
   saving. Failures during any of its times are maintenance, the page shows its current or

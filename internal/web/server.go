@@ -148,6 +148,7 @@ func (s *Server) parse() {
 		"iso":      func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 		"clock":    func(t time.Time) string { return t.UTC().Format("2 Jan 2006, 15:04 UTC") },
 		"ms":       Milliseconds,
+		"count":    Count,
 	}).ParseFS(templateFiles, "templates/*.html"))
 }
 
