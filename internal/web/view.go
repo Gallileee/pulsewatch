@@ -269,7 +269,7 @@ func dayView(d store.Day) DayView {
 	}
 	switch u := d.Uptime(); {
 	case u < 0 && d.Maintenance > 0:
-		v.Class, v.Label = "maintenance", fmt.Sprintf("%s: maintenance (%d failed checks)", date, d.Maintenance)
+		v.Class, v.Label = "maintenance", fmt.Sprintf("%s: maintenance (%s)", date, Count(d.Maintenance, "failed check"))
 	case u < 0:
 		v.Class, v.Label = "none", date+": no data"
 	default:
@@ -283,9 +283,17 @@ func dayView(d store.Day) DayView {
 		default:
 			v.Class = "major"
 		}
-		v.Label = fmt.Sprintf("%s: %s up (%d checks%s)", date, Percent(u), d.Checks, planned)
+		v.Label = fmt.Sprintf("%s: %s up (%s%s)", date, Percent(u), Count(d.Checks, "check"), planned)
 	}
 	return v
+}
+
+// Count writes a number of things: "1 check", "3 checks".
+func Count(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return fmt.Sprintf("%d %ss", n, thing)
 }
 
 // Percent writes a share as a percentage with up to two decimals, rounded down so an outage
