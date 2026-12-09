@@ -191,7 +191,13 @@ func Message(a Alert, from *mail.Address, to []*mail.Address, now time.Time) []b
 	var subject string
 	var body strings.Builder
 	when := func(t time.Time) string { return t.UTC().Format("2 Jan 2006 15:04 UTC") }
-	if a.Kind == KindRecovered {
+	footer := "Sent by pulsewatch when an incident opens or is resolved."
+	switch a.Kind {
+	case KindMaintenanceStarted, KindMaintenanceEnded:
+		subject = a.maintenanceHeadline()
+		a.maintenanceBody(&body)
+		footer = "Sent by pulsewatch when a maintenance window with notify starts or ends."
+	case KindRecovered:
 		took := Duration(inc.Duration(*inc.Resolved))
 		subject = fmt.Sprintf("🟢 %s is back up after %s", inc.TargetName, took)
 		fmt.Fprintf(&body, "%s is back up after %s.\n\n", inc.TargetName, took)
@@ -200,7 +206,7 @@ func Message(a Alert, from *mail.Address, to []*mail.Address, now time.Time) []b
 		if inc.LastMessage != "" && inc.LastMessage != inc.Cause {
 			fmt.Fprintf(&body, "Last error:  %s\n", inc.LastMessage)
 		}
-	} else {
+	default:
 		subject = fmt.Sprintf("🔴 %s is down: %s", inc.TargetName, inc.Cause)
 		fmt.Fprintf(&body, "%s is down.\n\n", inc.TargetName)
 		fmt.Fprintf(&body, "Error:         %s\n", inc.Cause)
@@ -212,7 +218,7 @@ func Message(a Alert, from *mail.Address, to []*mail.Address, now time.Time) []b
 	if a.StatusPage != "" {
 		fmt.Fprintf(&body, "\nStatus page: %s\n", a.StatusPage)
 	}
-	body.WriteString("\n-- \nSent by pulsewatch when an incident opens or is resolved.\n")
+	body.WriteString("\n-- \n" + footer + "\n")
 
 	recipients := make([]string, len(to))
 	for i, addr := range to {
@@ -224,6 +230,10 @@ func Message(a Alert, from *mail.Address, to []*mail.Address, now time.Time) []b
 	}
 	// The start time keeps IDs apart when the history (and with it the incident numbers) starts over.
 	outage := fmt.Sprintf("<pulsewatch.%s.%d@%s>", headerSafe(inc.ID), inc.Started.Unix(), domain)
+	if w := a.Maintenance; w != nil {
+		// The "over" email answers the "started" one, as a recovery answers its outage.
+		outage = fmt.Sprintf("<pulsewatch.maintenance.%s.%d@%s>", headerSafe(w.Title), w.Start.Unix(), domain)
+	}
 
 	var msg bytes.Buffer
 	header := func(name, value string) { fmt.Fprintf(&msg, "%s: %s\r\n", name, value) }
@@ -238,7 +248,7 @@ func Message(a Alert, from *mail.Address, to []*mail.Address, now time.Time) []b
 	}
 	fmt.Fprintf(&msg, "Subject:%s%s\r\n", gap, encoded)
 	header("Date", now.Format(time.RFC1123Z))
-	if a.Kind == KindRecovered {
+	if a.Kind == KindRecovered || a.Kind == KindMaintenanceEnded {
 		header("Message-ID", strings.Replace(outage, "<pulsewatch.", "<pulsewatch.recovered.", 1))
 		header("In-Reply-To", outage)
 		header("References", outage)

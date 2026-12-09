@@ -1,5 +1,6 @@
-// Package notify sends alerts when an incident opens or is resolved: to a webhook as JSON, as a
-// Discord or Slack message, or by email.
+// Package notify sends alerts when an incident opens or is resolved, and when a maintenance
+// window with notify starts or ends: to a webhook as JSON, as a Discord or Slack message, or by
+// email.
 package notify
 
 import (
@@ -24,10 +25,12 @@ const (
 	KindRecovered = "recovered"
 )
 
-// Alert is one notification.
+// Alert is one notification: about an incident, or (the maintenance kinds) about a window.
 type Alert struct {
 	Kind     string            `json:"kind"`
-	Incident incident.Incident `json:"incident"`
+	Incident incident.Incident `json:"incident,omitzero"`
+	// Maintenance is set for the maintenance kinds.
+	Maintenance *Window `json:"maintenance,omitempty"`
 	// StatusPage links to the status page, if public_url is set.
 	StatusPage string `json:"status_page,omitempty"`
 }
@@ -36,10 +39,13 @@ type Alert struct {
 func (a Alert) Text() string {
 	inc := a.Incident
 	var text string
-	if a.Kind == KindRecovered {
+	switch a.Kind {
+	case KindMaintenanceStarted, KindMaintenanceEnded:
+		text = a.maintenanceText()
+	case KindRecovered:
 		text = fmt.Sprintf("🟢 %s is back up after %s (down since %s).",
 			inc.TargetName, Duration(inc.Duration(*inc.Resolved)), inc.Started.UTC().Format("2 Jan 15:04 UTC"))
-	} else {
+	default:
 		text = fmt.Sprintf("🔴 %s is down: %s (since %s).", inc.TargetName, inc.Cause, inc.Started.UTC().Format("2 Jan 15:04 UTC"))
 	}
 	if a.StatusPage != "" {
@@ -208,12 +214,20 @@ func (d *Dispatcher) Send(a Alert) {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			if err := n.Notify(ctx, a); err != nil && d.Log != nil {
-				d.Log.Warn("alert not sent", "notifier", n.Name(), "incident", a.Incident.ID, "error", err)
+				d.Log.Warn("alert not sent", "notifier", n.Name(), "about", a.about(), "error", err)
 			} else if d.Log != nil {
-				d.Log.Info("alert sent", "notifier", n.Name(), "incident", a.Incident.ID, "kind", a.Kind)
+				d.Log.Info("alert sent", "notifier", n.Name(), "about", a.about(), "kind", a.Kind)
 			}
 		}()
 	}
+}
+
+// about names what the alert is about, for the log: the incident or the window.
+func (a Alert) about() string {
+	if a.Maintenance != nil {
+		return a.Maintenance.Title
+	}
+	return a.Incident.ID
 }
 
 // Wait waits for the alerts being sent.
