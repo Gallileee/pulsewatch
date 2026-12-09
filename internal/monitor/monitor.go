@@ -5,6 +5,7 @@ package monitor
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,6 +43,8 @@ type Monitor struct {
 	// Maintenance is the planned downtime: failures during it open no incident.
 	Maintenance []config.Maintenance
 	concurrent  chan struct{}
+	// announcing lets one check at a time compare the windows with what was announced.
+	announcing sync.Mutex
 }
 
 // New makes a monitor; checkers holds one checker per target, in the config's order.
@@ -124,6 +127,7 @@ func (m *Monitor) CheckOnce(ctx context.Context, t *Target) {
 	if ctx.Err() != nil {
 		return // stopped while checking: the result says nothing about the target
 	}
+	m.announce()
 	r.TargetID = t.Config.ID
 	window, planned := config.InMaintenance(m.Maintenance, t.Config.ID, r.At)
 	if planned && r.Status == check.Down {
@@ -159,6 +163,55 @@ func (m *Monitor) CheckOnce(ctx context.Context, t *Target) {
 		m.Store.SaveIncident(*change.Updated)
 	}
 	m.Broker.Publish(Event{TargetID: t.Config.ID, Status: r.Status, At: r.At})
+}
+
+// announce sends an alert when a time of a window with notify has started or ended since the
+// last check, so each is announced once: what was announced is kept in the store (and its
+// file, for -once runs). It reads the clock now, not the check's start, so checks finishing out
+// of order can't see a window end and start again.
+func (m *Monitor) announce() {
+	m.announcing.Lock()
+	defer m.announcing.Unlock()
+	now := m.Clock.Now()
+	var active []notify.Window
+	for _, w := range m.Maintenance {
+		if one, ok := w.At(now); ok && w.Notify {
+			active = append(active, notify.Window{Title: one.Title, Start: one.Start.Time, End: one.End.Time, Targets: one.Targets, Note: one.Note})
+		}
+	}
+	announced := m.Store.Announced()
+	same := func(a notify.Window) func(notify.Window) bool {
+		return func(b notify.Window) bool { return a.Title == b.Title && a.Start.Equal(b.Start) }
+	}
+	changed := false
+	// Over, or taken out of the config (or its notify) while going on: failures count again.
+	for _, w := range announced {
+		if !slices.ContainsFunc(active, same(w)) {
+			if now.Before(w.End) {
+				w.End = now // cut short: say when it really ended
+			}
+			m.announceOne(notify.KindMaintenanceEnded, w)
+			changed = true
+		}
+	}
+	for _, w := range active {
+		if !slices.ContainsFunc(announced, same(w)) {
+			m.announceOne(notify.KindMaintenanceStarted, w)
+			changed = true
+		}
+	}
+	if changed {
+		m.Store.SetAnnounced(active)
+	}
+}
+
+func (m *Monitor) announceOne(kind string, w notify.Window) {
+	if m.Log != nil {
+		m.Log.Info(kind, "maintenance", w.Title, "start", w.Start, "end", w.End)
+	}
+	if m.Alerter != nil {
+		m.Alerter.Send(notify.Alert{Kind: kind, Maintenance: &w, StatusPage: m.PublicURL})
+	}
 }
 
 func (m *Monitor) alert(kind string, inc incident.Incident) {

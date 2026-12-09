@@ -39,6 +39,7 @@ incidents:
 #     end: "2026-11-29T03:00:00+01:00"
 #     repeat: weekly                       # or daily; it ends before it starts again
 #     time_zone: Europe/Prague             # keeps 02:00 local across daylight saving
+#     notify: true                         # alert (under alerts) when each time starts and ends
 
 targets:
   - name: Market Pulse

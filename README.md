@@ -54,6 +54,15 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   the offset written in `start` is kept. The page shows its current or next time ("Every
   Sunday, 02:00 Europe/Prague · 6 Dec 2026, 01:00–02:00 UTC"); its past times aren't listed
   in the history, since they're routine.
+- **Maintenance alerts:** `notify: true` on a window sends an alert, to every channel under
+  `alerts`, when each of its times starts ("🔧 Maintenance started: Weekly backups (13 Dec
+  01:00–02:00 UTC, all targets). Failures won't alert until it ends.") and when it's over
+  ("✅ Maintenance over: … Failures alert again."), so the team channel knows the quiet is
+  planned. Each time is announced once, also across `-once` runs (the history file keeps what
+  was announced). The change is noticed by the next check, and a window removed or cut short
+  while it's on is announced as over then, with the time it really ended. Webhooks get `kind`
+  `maintenance_started` / `maintenance_ended` and a `maintenance` object; the "over" email
+  answers the "started" one in the same thread.
 - **Maintenance calendar:** `maintenance.ics` is every window as an iCalendar feed. Subscribe
   to it in Google Calendar, Outlook or Apple Calendar and planned downtime shows up there
   (as free time, refreshed hourly); editing a window's note updates its event in place. A
@@ -163,6 +172,7 @@ maintenance:
     end: "2026-11-29T03:00:00+01:00"
     repeat: weekly                 # or daily; it must end before it starts again
     time_zone: Europe/Prague       # optional: keep 02:00 local time all year
+    notify: true                   # optional: alert when each time starts and ends
 ```
 
 [examples/pulsewatch.yaml](examples/pulsewatch.yaml) is a complete file. The config is
@@ -309,6 +319,10 @@ smoke test of the demo inside it. The workflow itself is checked by
 - Windows has no SIGHUP, so there the config only changes with a restart. Renaming a target
   gives it a new ID, so its history starts over (and an open incident of the old name is
   closed as removed).
+- Maintenance alerts come from the checks: a time that starts and ends between two checks
+  (with `-once` every 5 minutes, a window shorter than that) may not be announced at all, and
+  a start or end is announced up to one check interval late. They go to every alert channel;
+  there is no per-window list of recipients.
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 

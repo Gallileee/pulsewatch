@@ -119,6 +119,8 @@ type Maintenance struct {
 	// TimeZone (an IANA name such as Europe/Prague) keeps a repeating window at the same local
 	// time across daylight saving changes. Without it, the offset written in Start is kept.
 	TimeZone string `yaml:"time_zone"`
+	// Notify sends an alert (to every one in alerts) when each of its times starts and ends.
+	Notify bool `yaml:"notify"`
 	// TargetIDs are the covered targets' IDs, filled in from Targets.
 	TargetIDs []string `yaml:"-"`
 	// zone is TimeZone loaded, or nil.
@@ -528,6 +530,9 @@ func (c *Config) validate() error {
 			} else if w.zone == nil {
 				add("%s: time_zone %q isn't a time zone like Europe/Prague", where, w.TimeZone)
 			}
+		}
+		if w.Notify && len(c.Alerts) == 0 {
+			add("%s: notify needs an alert to send to (add one under alerts)", where)
 		}
 		for j, id := range w.TargetIDs {
 			if !seen[id] {

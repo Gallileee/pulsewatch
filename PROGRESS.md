@@ -1,5 +1,47 @@
 # Progress log
 
+## 2026-12-09 (scheduled run): maintenance alerts
+
+Why: next step 2. Windows repeat without anyone editing the config now, so nobody is reminded
+that one starts; a team channel that gets "down" alerts should also hear that a quiet spell is
+planned, and when failures count again. Plan: docs/plans/2026-12-09-maintenance-alerts.md.
+
+Acceptance criteria:
+- `notify: true` on a window sends an alert to every alert channel when each of its times
+  starts and when it ends; windows without it send nothing.
+- Each time is announced once: further checks, a restart with a data file and the next
+  `-once` run don't repeat it; a repeating window is announced again at its next time, also
+  when two times follow each other with no check in between.
+- A window removed (or its notify dropped, or cut short) while it's on is announced as over,
+  with the time it really ended. A check stopped by shutdown announces nothing.
+- Chat text, webhook JSON (no empty `incident`), email (the "over" email answers the
+  "started" one). `notify` without `alerts` is a config error.
+
+Done:
+- `config.Maintenance.Notify` + validation.
+- `notify.Window`, kinds `maintenance_started` / `maintenance_ended`, `Alert.Maintenance`,
+  `Text`, `Message` (subject, body, footer, Message-ID threading), `Alert.Incident` is
+  `omitzero`; the dispatcher logs `about` (incident ID or window title).
+- `store.Announced` / `SetAnnounced`, saved as `"announced"` (omitted when empty; file
+  version unchanged, old files load).
+- `monitor.announce`, called after each finished check under a mutex, reading the clock then
+  (not the check's start: checks finishing out of order could otherwise see a window end and
+  start again).
+- README (feature, config example, limits), example config, CHANGELOG.
+
+Verified:
+- `go vet ./...`, `gofmt -l .` clean, `go test -count=1 ./...` all 11 packages pass
+  (Windows, Go 1.27.4; `-race` needs cgo here, CI runs it on Linux).
+- Mutation check: 13/13 killed (after adding the back-to-back test for the one survivor:
+  matching announced times by title only).
+- Real binary, `-once` three times against a local webhook receiver (webhook + discord
+  formats): run 1 sent "started" to both, run 2 sent nothing, run 3 (window cut short in the
+  config) sent "over" with the real end time (18:10–18:15 instead of the planned 19:15).
+  The README's config example still loads.
+
+Decisions: announce from the checks (no new ticker or goroutine); every alert channel gets
+them (no per-window recipients); a time that falls between two checks isn't announced.
+
 ## 2026-12-05 (same scheduled run): repeating maintenance windows
 
 Why: next step 2. Routine work (a weekly backup, a nightly restart) meant a new window in the
@@ -346,6 +388,4 @@ Verified locally:
 1. A Discord (or email) alert from the Actions run: needs a repository secret, so the owner
    adds `DISCORD_WEBHOOK_URL` and the alert goes into `deploy/status.yaml`. Then send one
    real email through a provider to check delivery.
-2. Notify when maintenance starts and ends (an optional alert per window, so a team channel
-   knows the planned failures are planned), now that windows repeat without anyone editing.
-3. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.
+2. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.

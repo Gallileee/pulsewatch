@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Maintenance alerts:** `notify: true` on a maintenance window sends an alert to every
+  alert channel when each of its times starts and when it's over, so a team channel knows a
+  quiet spell is planned and when failures count again. Each time is announced once, also
+  across `-once` runs (the history file keeps what was announced, as `"announced"`). A window
+  removed or cut short while it's on is announced as over, with the time it really ended.
+  Webhook JSON has `kind` `maintenance_started` / `maintenance_ended` and a `maintenance`
+  object (and no empty `incident`); the "over" email answers the "started" one. `notify`
+  without any `alerts` is a config error.
 - "1 failed check" (and "1 check" in a day's tooltip) instead of "1 failed checks".
 - **Repeating maintenance windows:** `repeat: daily` or `repeat: weekly` on a window, with an
   optional `time_zone` (IANA name) that keeps it at the same local time across daylight

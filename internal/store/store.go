@@ -16,6 +16,7 @@ import (
 
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/incident"
+	"github.com/Gallileee/pulsewatch/internal/notify"
 )
 
 // Limits.
@@ -61,6 +62,7 @@ type Store struct {
 	series    map[string]*Series
 	incidents []incident.Incident // oldest first
 	trackers  map[string]incident.State
+	announced []notify.Window
 }
 
 // New returns an empty store.
@@ -81,6 +83,20 @@ func (s *Store) Tracker(id string) (incident.State, bool) {
 	defer s.mu.RUnlock()
 	state, ok := s.trackers[id]
 	return state, ok
+}
+
+// Announced are the maintenance times whose start was announced and whose end wasn't yet.
+func (s *Store) Announced() []notify.Window {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.announced)
+}
+
+// SetAnnounced replaces them.
+func (s *Store) SetAnnounced(windows []notify.Window) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.announced = slices.Clone(windows)
 }
 
 // Record adds a check.
@@ -290,13 +306,14 @@ type file struct {
 	Series    map[string]*Series        `json:"series"`
 	Incidents []incident.Incident       `json:"incidents"`
 	Trackers  map[string]incident.State `json:"trackers,omitempty"`
+	Announced []notify.Window           `json:"announced,omitempty"`
 }
 
 // Save writes the store to path: to a temporary file first, then renamed, so a crash while
 // writing leaves the old file.
 func (s *Store) Save(path string) error {
 	s.mu.RLock()
-	data, err := json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers})
+	data, err := json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers, Announced: s.announced})
 	s.mu.RUnlock()
 	if err != nil {
 		return err
@@ -346,6 +363,7 @@ func Load(path string) (*Store, error) {
 		}
 	}
 	s.incidents = f.Incidents
+	s.announced = f.Announced
 	for id, state := range f.Trackers {
 		s.trackers[id] = state
 	}
