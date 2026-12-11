@@ -1,13 +1,16 @@
 global:
   scrape_interval: 30s
+  evaluation_interval: 30s
+
+# Alerting rules for Pulsewatch's metrics (target down outside maintenance, degraded,
+# certificate expiring, Pulsewatch not scraped), with promtool unit tests next to them.
+# The path is relative to this file; Compose mounts examples/prometheus there too. To send the
+# alerts somewhere, add an alerting: section pointing at your Alertmanager.
+rule_files:
+  - prometheus/rules.yml
 
 scrape_configs:
+  # The rules expect this job name (up{job="pulsewatch"}).
   - job_name: pulsewatch
     static_configs:
       - targets: ["pulsewatch:8080"]
-
-# Example alerting rules (load them with rule_files):
-#   - alert: TargetDown
-#     expr: pulsewatch_incident_open == 1
-#   - alert: CertificateExpiresSoon
-#     expr: pulsewatch_tls_cert_expiry_timestamp_seconds - time() < 14 * 86400

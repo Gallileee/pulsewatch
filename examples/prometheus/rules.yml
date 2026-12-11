@@ -1,0 +1,88 @@
+# Prometheus alerting rules for Pulsewatch's /metrics. Load them with rule_files (see
+# ../prometheus.yml) and route the alerts with your Alertmanager. Unit tests: rules.test.yml
+#   promtool test rules examples/prometheus/rules.test.yml
+#
+# The scrape job is called "pulsewatch" here, as in ../prometheus.yml: rename it in both.
+# pulsewatch_up and pulsewatch_degraded carry the target's name; the other metrics only its
+# ID, so the certificate alerts take the name from pulsewatch_up.
+groups:
+  - name: pulsewatch
+    rules:
+      # A failure during a maintenance window is no alert (as on the status page). Pulsewatch's
+      # own alerts wait for failures_to_open checks; this one waits 5 minutes instead.
+      - alert: PulsewatchTargetDown
+        expr: pulsewatch_up == 0 unless on(target) pulsewatch_maintenance == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.name }} is down"
+          description: >-
+            The latest checks of {{ $labels.name }} (target {{ $labels.target }},
+            {{ $labels.type }}) have failed for 5 minutes, outside any maintenance window.
+
+      # Slow responses, or a certificate inside the target's own degraded threshold.
+      - alert: PulsewatchTargetDegraded
+        expr: pulsewatch_degraded == 1 unless on(target) pulsewatch_maintenance == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.name }} is degraded"
+          description: >-
+            The checks of {{ $labels.name }} (target {{ $labels.target }}) have been degraded
+            (slow, or a certificate about to expire) for 15 minutes.
+
+      # The value is the time left, in seconds. Between 3 and 14 days a warning, then the
+      # critical alert below takes over (so only one of them fires at a time).
+      - alert: PulsewatchCertificateExpiresSoon
+        expr: |
+          (
+            pulsewatch_tls_cert_expiry_timestamp_seconds - time() < 14 * 86400
+            and pulsewatch_tls_cert_expiry_timestamp_seconds - time() >= 3 * 86400
+          )
+          * on(target) group_left(name) group by (target, name) (pulsewatch_up)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The certificate of {{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+          description: >-
+            The TLS certificate checked by target {{ $labels.target }} expires in less than
+            14 days. Renew it.
+
+      - alert: PulsewatchCertificateExpiresVerySoon
+        expr: |
+          (pulsewatch_tls_cert_expiry_timestamp_seconds - time() < 3 * 86400)
+          * on(target) group_left(name) group by (target, name) (pulsewatch_up)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The certificate of {{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+          description: >-
+            The TLS certificate checked by target {{ $labels.target }} expires in less than
+            3 days (a negative time means it has expired). Renew it now.
+
+      # Pulsewatch itself: without a scrape none of the rules above can fire.
+      - alert: PulsewatchScrapeFailing
+        expr: up{job="pulsewatch"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus can't scrape Pulsewatch at {{ $labels.instance }}"
+          description: >-
+            The scrape of {{ $labels.instance }} (job {{ $labels.job }}) has failed for
+            5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.
+
+      - alert: PulsewatchMissing
+        expr: absent(up{job="pulsewatch"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus has no Pulsewatch scrape job"
+          description: >-
+            There has been no up{job="pulsewatch"} series for 5 minutes: the scrape job was
+            removed or renamed, so nothing watches the targets.

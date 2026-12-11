@@ -112,6 +112,13 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     `pulsewatch_tls_cert_expiry_timestamp_seconds`. `pulsewatch_up` is 0 for a failure during
     maintenance too, so an alert rule can say `pulsewatch_up == 0 unless on(target)
     pulsewatch_maintenance == 1`.
+  - **Prometheus alert rules:** [examples/prometheus/rules.yml](examples/prometheus/rules.yml)
+    alerts when a target is down for 5 minutes outside maintenance (critical), degraded for
+    15 minutes (warning), when a certificate expires in under 14 days (warning) or under 3
+    (critical), and when Prometheus can't scrape Pulsewatch or has no `pulsewatch` job at all.
+    Each alert names the target and has `severity`, `summary` and `description`, ready for an
+    Alertmanager. Unit tests next to it: `promtool test rules
+    examples/prometheus/rules.test.yml`.
   - **Grafana dashboard:** [examples/grafana](examples/grafana) holds a dashboard on these
     metrics and the files that provision it, used by `docker compose up` (see
     [Running it](#running-it)).
@@ -204,6 +211,13 @@ login; to edit, sign in as `admin` (password `admin`, or `GRAFANA_ADMIN_PASSWORD
 changes made in Grafana can't be saved: edit
 [examples/grafana/dashboards/pulsewatch.json](examples/grafana/dashboards/pulsewatch.json)
 instead (a test checks it only uses metrics and labels that `/metrics` writes).
+
+Prometheus also loads the alert rules (`rule_files` in
+[examples/prometheus.yml](examples/prometheus.yml)); http://localhost:9090/alerts shows them,
+pending or firing. Compose starts no Alertmanager, so they go nowhere until you add an
+`alerting:` section for yours; Pulsewatch's own alerts (`alerts:` in its config) don't need
+one. To use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job
+named `pulsewatch` (or rename it in both).
 
 ![The Grafana dashboard after five minutes of checks (from the CI run: one target is down on purpose)](docs/grafana-dashboard.png)
 
@@ -317,7 +331,16 @@ gofmt -l .             # lists files that need formatting
 
 CI runs those on Linux (with `-race`) and Windows. It also builds the Docker image and runs a
 smoke test of the demo inside it, and starts the Compose stack to check that every query of
-the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard). The workflow itself is checked by
+the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard)
+and that Prometheus evaluates the alert rules. A separate job runs `promtool check config`
+and the rules' unit tests with a checksum-pinned promtool; locally:
+
+```bash
+promtool test rules examples/prometheus/rules.test.yml
+```
+
+A Go test keeps the rules (like the dashboard) to the metrics and labels `/metrics` writes,
+and checks every alert has a unit test in which it fires. The workflow itself is checked by
 [workflow-guard](https://github.com/Gallileee/workflow-guard).
 
 ## Limits
@@ -347,6 +370,11 @@ the Grafana dashboard returns data from real checks (it uploads a screenshot of 
   gaps in the duration and checks-per-minute graphs. A target shows up once it has been
   checked, and first checks are spread over the interval: in the example config the hourly
   certificate check runs about 30 minutes after the start.
+- The Prometheus rules see the latest check only: `pulsewatch_up` stays 0 until the next
+  check, so a target checked hourly that fails once is "down" for the hour (Pulsewatch's own
+  alerts wait for `failures_to_open` failed checks instead). The maintenance gauge is also
+  as of the latest check, so a window that starts between two checks counts from the first
+  check in it.
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 

@@ -77,6 +77,7 @@ jobs:
           persist-credentials: false
       - run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml up -d --build --wait
       - run: bash .github/scripts/grafana-smoke.sh
+      - run: bash .github/scripts/prometheus-smoke.sh
       - name: screenshot of the dashboard
         run: |
           npx -y playwright@1.66.0 install --with-deps chromium
@@ -90,6 +91,28 @@ jobs:
           path: grafana.png
       - if: failure()
         run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml logs
+
+  # The Prometheus config and alert rules load, and the rules' unit tests pass. promtool is
+  # the release that matches the Compose image, checked against the release's sha256sums.txt.
+  rules:
+    runs-on: ubuntu-latest
+    env:
+      PROMETHEUS_VERSION: 3.1.0
+      PROMETHEUS_SHA256: 9a9d1e115d1745826b13aec3f1409780b9fcf1d4206746cb4faee46ca5add70c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: install promtool
+        run: |
+          cd "$RUNNER_TEMP"
+          name="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl -fsSLO "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${name}.tar.gz"
+          echo "${PROMETHEUS_SHA256}  ${name}.tar.gz" | sha256sum -c -
+          tar -xzf "${name}.tar.gz" --strip-components=1 "${name}/promtool"
+          ./promtool --version
+      - run: '"$RUNNER_TEMP/promtool" check config examples/prometheus.yml'
+      - run: '"$RUNNER_TEMP/promtool" test rules examples/prometheus/rules.test.yml'
 
   # This workflow checked by workflow-guard (https://github.com/Gallileee/workflow-guard).
   workflow-guard:

@@ -1,6 +1,7 @@
-# Pulsewatch with Prometheus scraping its metrics and a Grafana dashboard on them.
+# Pulsewatch with Prometheus scraping its metrics (and evaluating alert rules on them) and a
+# Grafana dashboard on them.
 #   docker compose up --build
-#   status page: http://localhost:8080   Prometheus: http://localhost:9090
+#   status page: http://localhost:8080   Prometheus: http://localhost:9090 (alert rules: /alerts)
 #   Grafana: http://localhost:3000 (opens the Pulsewatch dashboard, no login needed to view)
 services:
   pulsewatch:
@@ -21,6 +22,8 @@ services:
       - "9090:9090"
     volumes:
       - ./examples/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # The alerting rules (rule_files in prometheus.yml); see the Alerts page on :9090.
+      - ./examples/prometheus:/etc/prometheus/prometheus:ro
     depends_on:
       - pulsewatch
     restart: unless-stopped
