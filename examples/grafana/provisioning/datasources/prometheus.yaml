@@ -1,0 +1,13 @@
+# The Prometheus service from docker-compose.yml. The dashboard refers to it by its uid.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    url: http://prometheus:9090
+    access: proxy
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 30s   # the scrape interval in examples/prometheus.yml

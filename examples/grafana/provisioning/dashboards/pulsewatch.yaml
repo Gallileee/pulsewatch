@@ -1,0 +1,11 @@
+# Loads every dashboard JSON from /etc/grafana/dashboards (examples/grafana/dashboards).
+apiVersion: 1
+
+providers:
+  - name: pulsewatch
+    folder: ""
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards
