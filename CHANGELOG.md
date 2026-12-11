@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — Prometheus alert rules
+
+- **Prometheus alert rules** in `examples/prometheus/rules.yml`, loaded by the Compose
+  Prometheus: a target down for 5 minutes outside maintenance (critical), degraded for 15
+  minutes (warning), a certificate expiring in under 14 days (warning) or under 3 (critical),
+  and Prometheus failing to scrape Pulsewatch or having no `pulsewatch` job. Each alert has
+  `severity`, `summary` and `description` naming the target. `rules.test.yml` holds
+  `promtool test rules` unit tests for all of them; CI runs them with a checksum-pinned
+  promtool and checks the running Compose Prometheus evaluates the rules. A Go test keeps the
+  rules in step with `/metrics`, as for the dashboard.
+- The dashboard's *State* legend names the states (Down, Degraded, Up, Maintenance) instead
+  of showing "<1 / 1+ / 2+ / 3+" (the states that occur in the shown range, in their
+  colours).
+
 ## v0.7.0 — maintenance alerts, repeating windows, Grafana dashboard (2026-12-11)
 
 - **Grafana dashboard:** `docker compose up` also starts Grafana on http://localhost:3000

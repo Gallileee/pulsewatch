@@ -1,5 +1,62 @@
 # Progress log
 
+## 2026-12-11 (Friday sprint): Prometheus alert rules
+
+Why: next step 2. Compose scraped `/metrics` and Grafana showed it, but nothing alerted from
+Prometheus: two commented, untested rules in `examples/prometheus.yml`. Plan:
+docs/plans/2026-12-11-alert-rules.md.
+
+Done:
+- `examples/prometheus/rules.yml` (6 alerts, `severity` + `summary`/`description`):
+  PulsewatchTargetDown (down 5m outside maintenance, critical), PulsewatchTargetDegraded
+  (15m, warning), PulsewatchCertificateExpiresSoon (3–14 days, warning) and
+  ...VerySoon (< 3 days or expired, critical; names from `pulsewatch_up` via
+  `group_left(name)`), PulsewatchScrapeFailing (`up{job="pulsewatch"} == 0` 5m) and
+  PulsewatchMissing (`absent(up{job="pulsewatch"})` 5m).
+- `examples/prometheus/rules.test.yml`: promtool unit tests for each alert (before `for`,
+  firing with exact labels/annotations, resolved; maintenance start and end; the 14 d and
+  3 d boundaries to the minute).
+- `examples/prometheus.yml`: `rule_files`, `evaluation_interval: 30s`; Compose mounts
+  `examples/prometheus` next to the config.
+- `internal/metrics/rules_test.go` (expression checks shared with `dashboard_test.go`):
+  metrics, labels (matchers, `on`/`by`/`group_left`, `$labels.*`) and statuses written by
+  `/metrics`; `up{job=...}` names the job in `prometheus.yml`; every alert complete and with
+  a promtool test where it fires; `rule_files` and the Compose mount point at the file.
+- CI: `rules` job (promtool 3.1.0 from the release tarball, sha256 from the release's
+  `sha256sums.txt`: `check config` + `test rules`); the compose job runs
+  `.github/scripts/prometheus-smoke.sh` (all rules loaded and healthy, PulsewatchTargetDown
+  pending for the CI config's closed port, no scrape alerts).
+- Dashboard: the State timeline's colour mode is `fixed`, so its legend lists the value
+  mappings (Down / Degraded / Up / Maintenance) instead of the threshold ranges;
+  `TestStateTimelineNamesStates` guards it.
+- README (API and metrics, Running it, Development, Limits), CHANGELOG "Unreleased".
+
+Verified:
+- `go vet ./...`, `gofmt -l .` clean, `go test -count=1 ./...` all 11 packages pass, 148
+  top-level tests (Windows, Go 1.27.4).
+- promtool 3.1.0 for Windows (downloaded to the scratchpad, sha256 checked against the
+  release's sha256sums.txt): `check config examples/prometheus.yml` and `test rules` pass.
+- Mutation check: 25/25 killed (14 against the Go tests: renamed metric, label in `on`,
+  job name, template label, severity, missing `for`, alert without a firing test,
+  `rule_files` path, Compose mount, legend colour mode, state name, `group_left` label,
+  duplicate alert, test file's `rule_files`; 11 against the promtool tests: maintenance
+  ignored or inverted, `for` shortened (down, degraded), `<=` at 14 d and 3 d, the warning's
+  lower bound, scrape alert inverted, `absent` without the job, name join dropped).
+- workflow-guard (local checkout) on both workflows: 0 findings.
+- CI (run 48819678489) all 6 jobs green: `rules` (promtool check config + test rules), compose
+  ("Prometheus loaded all 6 alert rules", "every rule evaluates; PulsewatchTargetDown is
+  pending for Closed port", all 10 dashboard queries return data). The CI screenshot (now
+  docs/grafana-dashboard.png) shows the State legend as "Down / Up" in red and green, with
+  the blocks still coloured: the legend lists the states that occur in the shown range.
+
+Not verified: no Alertmanager anywhere (Compose has none on purpose), so no alert was
+delivered; the rules were not run against a long-lived real Prometheus beyond the CI stack.
+
+Decisions: the down alert waits 5 minutes rather than using `pulsewatch_incident_open`
+(that one has no name label and stays 1 through maintenance once open); warning and critical
+certificate alerts don't overlap, so no Alertmanager inhibition is needed; promtool from the
+checksum-verified release tarball rather than a Docker image (no digest to keep in step).
+
 ## 2026-12-11 (scheduled run): Grafana dashboard
 
 Why: next step 2. `/metrics` and Prometheus in Compose were there since milestone 1, but
@@ -424,11 +481,12 @@ Verified locally:
 
 ## Next steps (in order)
 
-1. A Discord (or email) alert from the Actions run: needs a repository secret, so the owner
-   adds `DISCORD_WEBHOOK_URL` and the alert goes into `deploy/status.yaml`. Then send one
-   real email through a provider to check delivery.
-2. ~~A Grafana dashboard~~ (done 2026-12-11). Next: Prometheus alert rules in a
-   `rule_files` file (down outside maintenance, certificate expiring), checked with
-   `promtool test rules` in CI.
-3. State timeline legend with the state names (Down/Degraded/Up/Maintenance) instead of the
-   threshold ranges; check it in the CI screenshot.
+1. Deferred by the owner (2026-12-11: the `DISCORD_WEBHOOK_URL` secret isn't needed yet;
+   don't ask for it): a Discord (or email) alert from the Actions run, then one real email
+   through a provider to check delivery.
+2. ~~Grafana dashboard~~, ~~Prometheus alert rules~~ (done 2026-12-11). Next: an optional
+   Alertmanager in Compose (a profile, off by default) with a webhook receiver, and a CI
+   check that PulsewatchTargetDown reaches it after its 5 minutes.
+3. ~~State legend names~~ (done 2026-12-11). Next: a `pulsewatch_last_check_timestamp_seconds`
+   gauge, so a rule can catch a target whose checks stopped (today its series just stay at
+   the last value).
