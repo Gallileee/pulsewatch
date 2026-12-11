@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-      - run: docker compose up -d --build --wait
+      - run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml up -d --build --wait
       - run: bash .github/scripts/grafana-smoke.sh
       - name: screenshot of the dashboard
         run: |
@@ -87,7 +87,7 @@ jobs:
           name: grafana-dashboard
           path: grafana.png
       - if: failure()
-        run: docker compose logs
+        run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml logs
 
   # This workflow checked by workflow-guard (https://github.com/Gallileee/workflow-guard).
   workflow-guard:

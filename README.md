@@ -344,7 +344,9 @@ the Grafana dashboard returns data from real checks (it uploads a screenshot of 
   server); the GitHub Actions mode has no `/metrics` and no dashboard. Uptime there counts
   checks in the chosen range since Prometheus began scraping, not the hourly history of the
   status page, so the two can differ. Targets checked less often than every 15 minutes leave
-  gaps in the duration and checks-per-minute graphs.
+  gaps in the duration and checks-per-minute graphs. A target shows up once it has been
+  checked, and first checks are spread over the interval: in the example config the hourly
+  certificate check runs about 30 minutes after the start.
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 
