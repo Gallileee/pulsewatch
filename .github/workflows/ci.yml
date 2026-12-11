@@ -80,8 +80,10 @@ jobs:
       - name: screenshot of the dashboard
         run: |
           npx -y playwright@1.66.0 install --with-deps chromium
-          npx -y playwright@1.66.0 screenshot --browser chromium --viewport-size "1440, 1000" \
-            --wait-for-timeout 8000 "http://localhost:3000/d/pulsewatch/pulsewatch?kiosk&from=now-15m&to=now" grafana.png
+          # A few more minutes of checks, so the graphs have lines rather than single points.
+          sleep 120
+          npx -y playwright@1.66.0 screenshot --browser chromium --viewport-size "1440, 1250" \
+            --wait-for-timeout 8000 "http://localhost:3000/d/pulsewatch/pulsewatch?kiosk&from=now-5m&to=now" grafana.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: grafana-dashboard

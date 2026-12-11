@@ -376,8 +376,20 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "text",
+                "color": "red",
                 "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "green",
+                "value": 2
+              },
+              {
+                "color": "blue",
+                "value": 3
               }
             ]
           },
@@ -467,7 +479,13 @@
         "showUnfilled": true,
         "valueMode": "color",
         "namePlacement": "left",
-        "sizing": "auto",
+        "sizing": "manual",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 16
+        },
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -511,7 +529,7 @@
             "drawStyle": "line",
             "lineWidth": 2,
             "fillOpacity": 0,
-            "showPoints": "never",
+            "showPoints": "auto",
             "spanNulls": true,
             "axisSoftMin": 0
           },
@@ -567,7 +585,7 @@
             "drawStyle": "bars",
             "lineWidth": 2,
             "fillOpacity": 100,
-            "showPoints": "never",
+            "showPoints": "auto",
             "spanNulls": true,
             "axisSoftMin": 0,
             "stacking": {
@@ -715,7 +733,13 @@
         "showUnfilled": true,
         "valueMode": "color",
         "namePlacement": "left",
-        "sizing": "auto",
+        "sizing": "manual",
+        "minVizHeight": 16,
+        "maxVizHeight": 28,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 16
+        },
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
