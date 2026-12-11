@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,13 +22,27 @@ import (
 const grafanaDir = "../../examples/grafana"
 
 type dashboardPanel struct {
-	ID         int                      `json:"id"`
-	Type       string                   `json:"type"`
-	Title      string                   `json:"title"`
-	GridPos    struct{ X, Y, W, H int } `json:"gridPos"`
-	Datasource *dashboardSource         `json:"datasource"`
-	Targets    []dashboardTarget        `json:"targets"`
-	Panels     []dashboardPanel         `json:"panels"` // a collapsed row's panels
+	ID          int                      `json:"id"`
+	Type        string                   `json:"type"`
+	Title       string                   `json:"title"`
+	GridPos     struct{ X, Y, W, H int } `json:"gridPos"`
+	Datasource  *dashboardSource         `json:"datasource"`
+	Targets     []dashboardTarget        `json:"targets"`
+	Panels      []dashboardPanel         `json:"panels"` // a collapsed row's panels
+	FieldConfig struct {
+		Defaults struct {
+			Color struct {
+				Mode string `json:"mode"`
+			} `json:"color"`
+			Mappings []struct {
+				Type    string `json:"type"`
+				Options map[string]struct {
+					Text  string `json:"text"`
+					Color string `json:"color"`
+				} `json:"options"`
+			} `json:"mappings"`
+		} `json:"defaults"`
+	} `json:"fieldConfig"`
 }
 
 type dashboardTarget struct {
@@ -143,38 +158,44 @@ func TestDashboardUsesExportedMetrics(t *testing.T) {
 	if len(qs) < 8 {
 		t.Fatalf("only %d queries found; is the dashboard JSON shaped as expected?", len(qs))
 	}
-	statuses := []string{string(check.Up), string(check.Degraded), string(check.Down), string(check.Maintenance)}
 	for where, expr := range qs {
 		if strings.TrimSpace(expr) == "" {
 			t.Errorf("%s: empty query", where)
 			continue
 		}
-		used := metricName.FindAllString(expr, -1)
-		if len(used) == 0 {
+		if !metricName.MatchString(expr) {
 			t.Errorf("%s: no pulsewatch metric in %q", where, expr)
 		}
-		for _, n := range used {
-			if !names[n] {
-				t.Errorf("%s: %s isn't written by /metrics", where, n)
+		checkExpr(t, where, expr, names, labels)
+	}
+}
+
+// checkExpr reports every pulsewatch metric, label (in matchers and in by/on/... lists) and
+// status value in a PromQL expression that /metrics doesn't write.
+func checkExpr(t *testing.T, where, expr string, names, labels map[string]bool) {
+	t.Helper()
+	statuses := []string{string(check.Up), string(check.Degraded), string(check.Down), string(check.Maintenance)}
+	for _, n := range metricName.FindAllString(expr, -1) {
+		if !names[n] {
+			t.Errorf("%s: %s isn't written by /metrics", where, n)
+		}
+	}
+	for _, m := range matcherLabel.FindAllStringSubmatch(expr, -1) {
+		if !labels[m[1]] {
+			t.Errorf("%s: label %q isn't written by /metrics", where, m[1])
+		}
+	}
+	for _, g := range groupLabels.FindAllStringSubmatch(expr, -1) {
+		for _, l := range strings.Split(g[1], ",") {
+			if l = strings.TrimSpace(l); l != "" && !labels[l] {
+				t.Errorf("%s: label %q isn't written by /metrics", where, l)
 			}
 		}
-		for _, m := range matcherLabel.FindAllStringSubmatch(expr, -1) {
-			if !labels[m[1]] {
-				t.Errorf("%s: label %q isn't written by /metrics", where, m[1])
-			}
-		}
-		for _, g := range groupLabels.FindAllStringSubmatch(expr, -1) {
-			for _, l := range strings.Split(g[1], ",") {
-				if l = strings.TrimSpace(l); l != "" && !labels[l] {
-					t.Errorf("%s: label %q isn't written by /metrics", where, l)
-				}
-			}
-		}
-		for _, s := range statusValue.FindAllStringSubmatch(expr, -1) {
-			for _, v := range strings.Split(s[1], "|") {
-				if !slices.Contains(statuses, v) {
-					t.Errorf("%s: status %q isn't one of %v", where, v, statuses)
-				}
+	}
+	for _, s := range statusValue.FindAllStringSubmatch(expr, -1) {
+		for _, v := range strings.Split(s[1], "|") {
+			if !slices.Contains(statuses, v) {
+				t.Errorf("%s: status %q isn't one of %v", where, v, statuses)
 			}
 		}
 	}
@@ -256,5 +277,38 @@ func TestDashboardUsesProvisionedDataSource(t *testing.T) {
 	}
 	for _, v := range d.Templating.List {
 		check("variable "+v.Name, v.Datasource)
+	}
+}
+
+// The State timeline's query gives 0 down, 1 degraded, 2 up, 3 maintenance. Its legend names
+// those states (from the value mappings, with their colours) only when the colour doesn't
+// come from thresholds: with thresholds Grafana lists the ranges ("<1", "1+", ...) instead.
+func TestStateTimelineNamesStates(t *testing.T) {
+	want := map[string]string{"0": "Down", "1": "Degraded", "2": "Up", "3": "Maintenance"}
+	found := 0
+	for _, p := range allPanels(loadDashboard(t).Panels) {
+		if p.Type != "state-timeline" {
+			continue
+		}
+		found++
+		d := p.FieldConfig.Defaults
+		if d.Color.Mode == "thresholds" || strings.HasPrefix(d.Color.Mode, "continuous") {
+			t.Errorf("%q: colour mode %q puts ranges in the legend, not the state names", p.Title, d.Color.Mode)
+		}
+		got := map[string]string{}
+		for _, m := range d.Mappings {
+			for value, o := range m.Options {
+				if m.Type != "value" || o.Color == "" {
+					t.Errorf("%q: mapping for %s needs type value and a colour", p.Title, value)
+				}
+				got[value] = o.Text
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%q: mappings %v, want %v", p.Title, got, want)
+		}
+	}
+	if found != 1 {
+		t.Errorf("%d state timelines, want 1", found)
 	}
 }

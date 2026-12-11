@@ -1,0 +1,219 @@
+# Unit tests for rules.yml: promtool test rules examples/prometheus/rules.test.yml
+# Series are written as /metrics writes them (pulsewatch_up and pulsewatch_degraded with the
+# name and type labels, the others with the target label only). Every alert is checked
+# before its "for" is over, once it fires, and after it should have stopped.
+rule_files:
+  - rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Down from 2m to 12m: fires after 5 minutes, resolves with the first good check.
+  - interval: 1m
+    input_series:
+      - series: 'pulsewatch_up{target="web",name="Web",type="http"}'
+        values: "1 1 0x10 1x5"
+      - series: 'pulsewatch_maintenance{target="web"}'
+        values: "0x17"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PulsewatchTargetDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PulsewatchTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: web
+              name: Web
+              type: http
+            exp_annotations:
+              summary: "Web is down"
+              description: "The latest checks of Web (target web, http) have failed for 5 minutes, outside any maintenance window."
+      - eval_time: 13m
+        alertname: PulsewatchTargetDown
+        exp_alerts: []
+
+  # Down all along, in a maintenance window until 10m: the 5 minutes start when it ends.
+  # Another target, never in maintenance, fires as usual.
+  - interval: 1m
+    input_series:
+      - series: 'pulsewatch_up{target="api",name="API",type="http"}'
+        values: "0x20"
+      - series: 'pulsewatch_maintenance{target="api"}'
+        values: "1x10 0x10"
+      - series: 'pulsewatch_up{target="db",name="DB",type="tcp"}'
+        values: "0x20"
+      - series: 'pulsewatch_maintenance{target="db"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PulsewatchTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: db
+              name: DB
+              type: tcp
+            exp_annotations:
+              summary: "DB is down"
+              description: "The latest checks of DB (target db, tcp) have failed for 5 minutes, outside any maintenance window."
+      - eval_time: 15m
+        alertname: PulsewatchTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: db
+              name: DB
+              type: tcp
+            exp_annotations:
+              summary: "DB is down"
+              description: "The latest checks of DB (target db, tcp) have failed for 5 minutes, outside any maintenance window."
+      - eval_time: 16m
+        alertname: PulsewatchTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: api
+              name: API
+              type: http
+            exp_annotations:
+              summary: "API is down"
+              description: "The latest checks of API (target api, http) have failed for 5 minutes, outside any maintenance window."
+          - exp_labels:
+              severity: critical
+              target: db
+              name: DB
+              type: tcp
+            exp_annotations:
+              summary: "DB is down"
+              description: "The latest checks of DB (target db, tcp) have failed for 5 minutes, outside any maintenance window."
+
+  # Degraded from the start, in maintenance from 20m: fires at 15m, stops in maintenance.
+  # A degraded check also counts as up, so it isn't down.
+  - interval: 1m
+    input_series:
+      - series: 'pulsewatch_up{target="web",name="Web",type="http"}'
+        values: "1x30"
+      - series: 'pulsewatch_degraded{target="web",name="Web",type="http"}'
+        values: "1x30"
+      - series: 'pulsewatch_maintenance{target="web"}'
+        values: "0x19 1x11"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: PulsewatchTargetDegraded
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PulsewatchTargetDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              target: web
+              name: Web
+              type: http
+            exp_annotations:
+              summary: "Web is degraded"
+              description: "The checks of Web (target web) have been degraded (slow, or a certificate about to expire) for 15 minutes."
+      - eval_time: 20m
+        alertname: PulsewatchTargetDegraded
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PulsewatchTargetDown
+        exp_alerts: []
+
+  # Certificates (expiry as a Unix time; the test clock starts at 0):
+  # - cert expires at 14 days + 30 minutes: under 14 days after 30m, so the warning fires
+  #   10 minutes later, at 41m;
+  # - old expires at 3 days + 5 minutes: under 3 days after 5m, critical at 16m, and the
+  #   warning (pending until then) never fires;
+  # - far expires in 30 days: nothing.
+  - interval: 1m
+    input_series:
+      - series: 'pulsewatch_up{target="cert",name="Cert",type="tls"}'
+        values: "1x60"
+      - series: 'pulsewatch_tls_cert_expiry_timestamp_seconds{target="cert"}'
+        values: "1211400x60"
+      - series: 'pulsewatch_up{target="old",name="Old",type="tls"}'
+        values: "1x60"
+      - series: 'pulsewatch_tls_cert_expiry_timestamp_seconds{target="old"}'
+        values: "259500x60"
+      - series: 'pulsewatch_up{target="far",name="Far",type="tls"}'
+        values: "1x60"
+      - series: 'pulsewatch_tls_cert_expiry_timestamp_seconds{target="far"}'
+        values: "2592000x60"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PulsewatchCertificateExpiresVerySoon
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: PulsewatchCertificateExpiresVerySoon
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: old
+              name: Old
+            exp_annotations:
+              summary: "The certificate of Old expires in 2d 23h 49m 0s"
+              description: "The TLS certificate checked by target old expires in less than 3 days (a negative time means it has expired). Renew it now."
+      - eval_time: 16m
+        alertname: PulsewatchCertificateExpiresSoon
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PulsewatchCertificateExpiresSoon
+        exp_alerts: []
+      - eval_time: 41m
+        alertname: PulsewatchCertificateExpiresSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              target: cert
+              name: Cert
+            exp_annotations:
+              summary: "The certificate of Cert expires in 13d 23h 49m 0s"
+              description: "The TLS certificate checked by target cert expires in less than 14 days. Renew it."
+
+  # Pulsewatch can't be scraped from 1m: fires at 6m. PulsewatchMissing stays quiet, since
+  # the up series is there.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="pulsewatch",instance="pulsewatch:8080"}'
+        values: "1 0x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PulsewatchScrapeFailing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PulsewatchScrapeFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: pulsewatch
+              instance: pulsewatch:8080
+            exp_annotations:
+              summary: "Prometheus can't scrape Pulsewatch at pulsewatch:8080"
+              description: "The scrape of pulsewatch:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched."
+      - eval_time: 10m
+        alertname: PulsewatchMissing
+        exp_alerts: []
+
+  # Only another job is scraped: PulsewatchMissing fires after 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node",instance="node:9100"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PulsewatchMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PulsewatchMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: pulsewatch
+            exp_annotations:
+              summary: "Prometheus has no Pulsewatch scrape job"
+              description: 'There has been no up{job="pulsewatch"} series for 5 minutes: the scrape job was removed or renamed, so nothing watches the targets.'
+      - eval_time: 5m
+        alertname: PulsewatchScrapeFailing
+        exp_alerts: []
