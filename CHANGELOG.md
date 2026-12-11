@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0 — maintenance alerts, repeating windows, Grafana dashboard (2026-12-11)
 
 - **Grafana dashboard:** `docker compose up` also starts Grafana on http://localhost:3000
   (127.0.0.1 only) with the Prometheus data source and a *Pulsewatch* dashboard provisioned
@@ -24,7 +24,6 @@
   next time with "Every Sunday, 02:00 Europe/Prague", `status.json` has `"repeat"`, and
   `maintenance.ics` lists its times from 30 days back to 90 days ahead. Config errors for an
   unknown repeat, a window as long as its period, and a bad or misplaced `time_zone`.
-
 - **A removed target's open incident is closed.** Taking a target that is down out of the
   config (by a reload, a restart or the next `-once` run) used to leave its incident
   "Ongoing" in the history forever, since no check would ever resolve it. It's now closed at
