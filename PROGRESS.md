@@ -21,6 +21,19 @@ Done:
   non-NaN data through Grafana's data source proxy), a Playwright screenshot as an artifact.
 - README (Running it, API and metrics, Development, Limits, screenshot), CHANGELOG.
 
+Verified:
+- `go vet ./...`, `gofmt -l .` clean, `go test -count=1 ./...` all 11 packages pass (Windows).
+- Mutation check on the dashboard tests: 9/9 killed (renamed metric, label in `by`, status
+  value, legend label, data source uid, duplicate id, overlapping panel, matcher label,
+  variable query).
+- CI compose job (no Docker on this PC): dashboard visible without a login, all 10 queries
+  return data; screenshot looked at (docs/grafana-dashboard.png).
+
+Found on the way: the example config's hourly certificate check starts 30 minutes after the
+monitor (first checks are spread over the interval), so CI uses its own short-interval config.
+The *State* timeline ignored the value mappings for its colours (grey blocks); the colours now
+come from thresholds. Its legend still reads "<1 / 1+ / 2+ / 3+" rather than the state names.
+
 Decisions: dashboard JSON in the repo, provisioned read-only (no UI saves, so the repo stays
 the source); fixed 15m windows for rates (targets are checked every 1m–1h, so
 `$__rate_interval` would mostly give gaps); legends by target ID (only `pulsewatch_up` and
@@ -417,3 +430,5 @@ Verified locally:
 2. ~~A Grafana dashboard~~ (done 2026-12-11). Next: Prometheus alert rules in a
    `rule_files` file (down outside maintenance, certificate expiring), checked with
    `promtool test rules` in CI.
+3. State timeline legend with the state names (Down/Degraded/Up/Maintenance) instead of the
+   threshold ranges; check it in the CI screenshot.

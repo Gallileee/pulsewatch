@@ -205,7 +205,7 @@ changes made in Grafana can't be saved: edit
 [examples/grafana/dashboards/pulsewatch.json](examples/grafana/dashboards/pulsewatch.json)
 instead (a test checks it only uses metrics and labels that `/metrics` writes).
 
-![The Grafana dashboard after a few minutes of checks](docs/grafana-dashboard.png)
+![The Grafana dashboard after five minutes of checks (from the CI run: one target is down on purpose)](docs/grafana-dashboard.png)
 
  The image is distroless and runs as a non-root user; the
 history lives in a volume. For alerts, put `DISCORD_WEBHOOK_URL=...` in a `.env` file next to
