@@ -1,5 +1,44 @@
 # Progress log
 
+## 2026-12-11 (scheduled run): Grafana dashboard
+
+Why: next step 2. `/metrics` and Prometheus in Compose were there since milestone 1, but
+nothing showed the numbers. Plan: docs/plans/2026-12-11-grafana-dashboard.md.
+
+Done:
+- `examples/grafana/`: Prometheus data source (uid `prometheus`), a file provider, and
+  `dashboards/pulsewatch.json` (9 panels: down now outside maintenance, open incidents, in
+  maintenance, next certificate expiry, state timeline, uptime over the range without
+  maintenance checks, p95 duration, checks per minute by status, certificate expiry per
+  target; a multi-select *Target* variable).
+- `docker-compose.yml`: `grafana/grafana:13.3.3` on 127.0.0.1:3000, anonymous viewer, the
+  dashboard as home page, admin password from `GRAFANA_ADMIN_PASSWORD`.
+- `internal/metrics/dashboard_test.go`: the dashboard only uses metrics, labels (matchers,
+  `by`/`on`, legends) and statuses that `/metrics` writes; unique ids, no overlapping panels,
+  every panel and the variable on the provisioned data source.
+- CI job `compose`: `docker compose up --wait`, `.github/scripts/grafana-smoke.sh` (dashboard
+  visible without login; every query, with `$target` and `$__range` filled in, returns
+  non-NaN data through Grafana's data source proxy), a Playwright screenshot as an artifact.
+- README (Running it, API and metrics, Development, Limits, screenshot), CHANGELOG.
+
+Verified:
+- `go vet ./...`, `gofmt -l .` clean, `go test -count=1 ./...` all 11 packages pass (Windows).
+- Mutation check on the dashboard tests: 9/9 killed (renamed metric, label in `by`, status
+  value, legend label, data source uid, duplicate id, overlapping panel, matcher label,
+  variable query).
+- CI compose job (no Docker on this PC): dashboard visible without a login, all 10 queries
+  return data; screenshot looked at (docs/grafana-dashboard.png).
+
+Found on the way: the example config's hourly certificate check starts 30 minutes after the
+monitor (first checks are spread over the interval), so CI uses its own short-interval config.
+The *State* timeline ignored the value mappings for its colours (grey blocks); the colours now
+come from thresholds. Its legend still reads "<1 / 1+ / 2+ / 3+" rather than the state names.
+
+Decisions: dashboard JSON in the repo, provisioned read-only (no UI saves, so the repo stays
+the source); fixed 15m windows for rates (targets are checked every 1m–1h, so
+`$__rate_interval` would mostly give gaps); legends by target ID (only `pulsewatch_up` and
+`pulsewatch_degraded` carry the name label).
+
 ## 2026-12-09 (scheduled run): maintenance alerts
 
 Why: next step 2. Windows repeat without anyone editing the config now, so nobody is reminded
@@ -388,4 +427,8 @@ Verified locally:
 1. A Discord (or email) alert from the Actions run: needs a repository secret, so the owner
    adds `DISCORD_WEBHOOK_URL` and the alert goes into `deploy/status.yaml`. Then send one
    real email through a provider to check delivery.
-2. A Grafana dashboard (JSON, provisioned in the Compose file) on the Prometheus metrics.
+2. ~~A Grafana dashboard~~ (done 2026-12-11). Next: Prometheus alert rules in a
+   `rule_files` file (down outside maintenance, certificate expiring), checked with
+   `promtool test rules` in CI.
+3. State timeline legend with the state names (Down/Degraded/Up/Maintenance) instead of the
+   threshold ranges; check it in the CI screenshot.

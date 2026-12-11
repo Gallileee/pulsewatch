@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Grafana dashboard:** `docker compose up` also starts Grafana on http://localhost:3000
+  (127.0.0.1 only) with the Prometheus data source and a *Pulsewatch* dashboard provisioned
+  from `examples/grafana`: down now, open incidents, maintenance, next certificate expiry,
+  state over time, uptime over the range (maintenance left out), p95 check duration, checks
+  per minute by result and certificate expiry per target, with a *Target* filter. Viewing
+  needs no login. A test keeps the dashboard's metrics, labels and statuses in step with
+  `/metrics`, and CI checks every panel gets data from the running stack.
 - **Maintenance alerts:** `notify: true` on a maintenance window sends an alert to every
   alert channel when each of its times starts and when it's over, so a team channel knows a
   quiet spell is planned and when failures count again. Each time is announced once, also

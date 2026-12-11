@@ -1,0 +1,22 @@
+# Config for the compose CI job: short intervals, so every target (and so every dashboard
+# panel) has data within a minute. The first check of each target is spread over its interval.
+title: CI
+listen: ":8080"
+data_file: /data/pulsewatch-data.json
+
+incidents:
+  failures_to_open: 2
+  successes_to_resolve: 2
+
+targets:
+  - name: Self
+    url: http://127.0.0.1:8080/healthz
+    interval: 10s
+  - name: Closed port
+    url: http://127.0.0.1:9/
+    interval: 10s
+    timeout: 2s
+  - name: GitHub certificate
+    type: tls
+    host: github.com
+    interval: 20s

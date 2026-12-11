@@ -1,6 +1,7 @@
-# Pulsewatch with Prometheus scraping its metrics.
+# Pulsewatch with Prometheus scraping its metrics and a Grafana dashboard on them.
 #   docker compose up --build
 #   status page: http://localhost:8080   Prometheus: http://localhost:9090
+#   Grafana: http://localhost:3000 (opens the Pulsewatch dashboard, no login needed to view)
 services:
   pulsewatch:
     build: .
@@ -22,6 +23,25 @@ services:
       - ./examples/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     depends_on:
       - pulsewatch
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./examples/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./examples/grafana/dashboards:/etc/grafana/dashboards:ro
+    environment:
+      # Anyone who can reach port 3000 may look at the dashboard; changing anything needs the
+      # admin, whose password you can set in .env (the default is admin, as in Grafana).
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/pulsewatch.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    depends_on:
+      - prometheus
     restart: unless-stopped
 
 volumes:

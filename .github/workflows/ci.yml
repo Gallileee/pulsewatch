@@ -67,6 +67,30 @@ jobs:
           docker logs pw 2>&1 | grep -q 'msg="config reloaded" targets=2 added=\[Second\]'
           docker rm -f pw
 
+  # The Compose stack: Pulsewatch checks the example targets, Prometheus scrapes it, and the
+  # provisioned Grafana dashboard gets data for every panel. A screenshot is uploaded.
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml up -d --build --wait
+      - run: bash .github/scripts/grafana-smoke.sh
+      - name: screenshot of the dashboard
+        run: |
+          npx -y playwright@1.66.0 install --with-deps chromium
+          # A few more minutes of checks, so the graphs have lines rather than single points.
+          sleep 120
+          npx -y playwright@1.66.0 screenshot --browser chromium --viewport-size "1440, 1250" \
+            --wait-for-timeout 8000 "http://localhost:3000/d/pulsewatch/pulsewatch?kiosk&from=now-5m&to=now" grafana.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: grafana-dashboard
+          path: grafana.png
+      - if: failure()
+        run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml logs
+
   # This workflow checked by workflow-guard (https://github.com/Gallileee/workflow-guard).
   workflow-guard:
     runs-on: ubuntu-latest

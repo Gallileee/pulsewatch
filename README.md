@@ -14,7 +14,7 @@ runs on GitHub Actions every 5 minutes and costs nothing ([how](#free-hosting-on
 $ pulsewatch -demo                      # a local demo service with outages, page on :8090
 $ pulsewatch -config pulsewatch.yaml    # your own targets
 $ pulsewatch -once -site site           # check once, write a static page (cron, CI)
-$ docker compose up --build             # Pulsewatch + Prometheus
+$ docker compose up --build             # Pulsewatch + Prometheus + a Grafana dashboard
 ```
 
 ## Why
@@ -112,6 +112,9 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     `pulsewatch_tls_cert_expiry_timestamp_seconds`. `pulsewatch_up` is 0 for a failure during
     maintenance too, so an alert rule can say `pulsewatch_up == 0 unless on(target)
     pulsewatch_maintenance == 1`.
+  - **Grafana dashboard:** [examples/grafana](examples/grafana) holds a dashboard on these
+    metrics and the files that provision it, used by `docker compose up` (see
+    [Running it](#running-it)).
   - `/healthz` answers `ok`.
   - `/badge/<id>.json` is a target's status and 7-day uptime for a
     [Shields.io endpoint badge](https://shields.io/badges/endpoint-badge). A README can show
@@ -191,7 +194,20 @@ go build -o pulsewatch ./cmd/pulsewatch             # one static binary
 ```
 
 With Docker, `docker compose up --build` starts Pulsewatch on :8080 with the example config,
-and Prometheus on :9090 scraping it. The image is distroless and runs as a non-root user; the
+Prometheus on :9090 scraping it, and Grafana on http://localhost:3000, which opens the
+Pulsewatch dashboard: how many targets are down now (outside maintenance), open incidents,
+targets in maintenance, the next certificate to expire, each target's state over time,
+uptime over the chosen range, p95 check duration, checks per minute by result, and the time
+left on each certificate. A *Target* filter at the top narrows it down. Viewing needs no
+login; to edit, sign in as `admin` (password `admin`, or `GRAFANA_ADMIN_PASSWORD` from
+`.env`). Grafana listens on 127.0.0.1 only. The dashboard is provisioned from the repo, so
+changes made in Grafana can't be saved: edit
+[examples/grafana/dashboards/pulsewatch.json](examples/grafana/dashboards/pulsewatch.json)
+instead (a test checks it only uses metrics and labels that `/metrics` writes).
+
+![The Grafana dashboard after five minutes of checks (from the CI run: one target is down on purpose)](docs/grafana-dashboard.png)
+
+ The image is distroless and runs as a non-root user; the
 history lives in a volume. For alerts, put `DISCORD_WEBHOOK_URL=...` in a `.env` file next to
 `docker-compose.yml` (it's git-ignored) and uncomment the alert in the config. To try email
 alerts without a mail account, run [Mailpit](https://mailpit.axllent.org/)
@@ -300,7 +316,8 @@ gofmt -l .             # lists files that need formatting
 ```
 
 CI runs those on Linux (with `-race`) and Windows. It also builds the Docker image and runs a
-smoke test of the demo inside it. The workflow itself is checked by
+smoke test of the demo inside it, and starts the Compose stack to check that every query of
+the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard). The workflow itself is checked by
 [workflow-guard](https://github.com/Gallileee/workflow-guard).
 
 ## Limits
@@ -323,6 +340,13 @@ smoke test of the demo inside it. The workflow itself is checked by
   (with `-once` every 5 minutes, a window shorter than that) may not be announced at all, and
   a start or end is announced up to one check interval late. They go to every alert channel;
   there is no per-window list of recipients.
+- The Grafana dashboard reads Prometheus, so it needs a running instance (Compose or a
+  server); the GitHub Actions mode has no `/metrics` and no dashboard. Uptime there counts
+  checks in the chosen range since Prometheus began scraping, not the hourly history of the
+  status page, so the two can differ. Targets checked less often than every 15 minutes leave
+  gaps in the duration and checks-per-minute graphs. A target shows up once it has been
+  checked, and first checks are spread over the interval: in the example config the hourly
+  certificate check runs about 30 minutes after the start.
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 
