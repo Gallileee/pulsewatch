@@ -76,7 +76,7 @@ jobs:
         with:
           persist-credentials: false
       - run: docker compose up -d --build --wait
-      - run: .github/scripts/grafana-smoke.sh
+      - run: bash .github/scripts/grafana-smoke.sh
       - name: screenshot of the dashboard
         run: |
           npx -y playwright@1.66.0 install --with-deps chromium
