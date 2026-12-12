@@ -401,3 +401,75 @@ targets:
 		t.Errorf("log:\n%s", log.String())
 	}
 }
+
+// metricLine returns the sample of name for a target, or "" when /metrics has none.
+func metricLine(metrics, name, target string) string {
+	prefix := name + `{target="` + target + `"} `
+	for _, line := range strings.Split(metrics, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	return ""
+}
+
+// PulsewatchChecksStalled compares the last check with the interval. After a reload a kept
+// target keeps its last check (it is only as recent as the check before the reload) and takes
+// the new interval; a removed target has no series left that would look stalled forever, and
+// an added one gets them with its first check.
+func TestReloadLeavesNoStaleLastCheck(t *testing.T) {
+	t.Setenv("BASE", services(t))
+	var log lockedBuffer
+	r := newTestRunner(t, parse(t, `
+targets:
+  - {name: Website, url: "${BASE}/ok", interval: 1m}
+  - {name: Old, url: "${BASE}/ok", interval: 30s}
+`), &log)
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.start(stopped)
+	checkAll(r)
+	handler := r.site.Handler()
+	before := get(t, handler, "/metrics")
+	website := metricLine(before, "pulsewatch_last_check_timestamp_seconds", "website")
+	for _, want := range []string{
+		website,
+		metricLine(before, "pulsewatch_last_check_timestamp_seconds", "old"),
+		`pulsewatch_check_interval_seconds{target="website"} 60`,
+		`pulsewatch_check_interval_seconds{target="old"} 30`,
+	} {
+		if want == "" || !strings.Contains(before, want+"\n") {
+			t.Fatalf("before the reload: no %q in\n%s", want, before)
+		}
+	}
+
+	if err := r.reload(stopped, parse(t, `
+targets:
+  - {name: Website, url: "${BASE}/ok", interval: 5m}
+  - {name: Added, url: "${BASE}/ok", interval: 1m}
+`)); err != nil {
+		t.Fatal(err)
+	}
+	after := get(t, handler, "/metrics")
+	if got := metricLine(after, "pulsewatch_last_check_timestamp_seconds", "website"); got != website {
+		t.Errorf("Website's last check after the reload: %q, want %q", got, website)
+	}
+	if !strings.Contains(after, `pulsewatch_check_interval_seconds{target="website"} 300`+"\n") {
+		t.Errorf("Website's new interval missing in\n%s", after)
+	}
+	for _, gone := range []string{"old", "added"} {
+		for _, name := range []string{"pulsewatch_last_check_timestamp_seconds", "pulsewatch_check_interval_seconds"} {
+			if line := metricLine(after, name, gone); line != "" {
+				t.Errorf("after the reload: %s", line)
+			}
+		}
+	}
+
+	checkAll(r)
+	after = get(t, handler, "/metrics")
+	if metricLine(after, "pulsewatch_last_check_timestamp_seconds", "added") == "" ||
+		!strings.Contains(after, `pulsewatch_check_interval_seconds{target="added"} 60`+"\n") {
+		t.Errorf("Added after its first check:\n%s", after)
+	}
+	r.stop()
+}

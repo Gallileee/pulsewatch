@@ -4,7 +4,7 @@
 #
 # The scrape job is called "pulsewatch" here, as in ../prometheus.yml: rename it in both.
 # pulsewatch_up and pulsewatch_degraded carry the target's name; the other metrics only its
-# ID, so the certificate alerts take the name from pulsewatch_up.
+# ID, so the certificate and stalled-check alerts take the name from pulsewatch_up.
 groups:
   - name: pulsewatch
     rules:
@@ -63,6 +63,35 @@ groups:
           description: >-
             The TLS certificate checked by target {{ $labels.target }} expires in less than
             3 days (a negative time means it has expired). Renew it now.
+
+      # Pulsewatch runs, but a target's checks have stopped (a stuck checker, a monitor that
+      # didn't come back after a reload): its pulsewatch_up is frozen, so the alerts above
+      # can't fire for it. A target is checked once per interval, and a check never takes
+      # longer than its timeout (less than the interval), so two finished checks are normally
+      # less than 2 intervals apart; waiting for a free slot (max_concurrent) and the scrape
+      # add a little. The limit is 3 of the target's intervals (pulsewatch_check_interval_seconds),
+      # at least 2 minutes for short intervals, and then the 5 minutes of "for": a target
+      # checked every minute alerts 8 minutes after its last check, one checked every 5
+      # minutes after 20. Maintenance doesn't pause the checks, so it doesn't silence this
+      # one (and pulsewatch_maintenance is as of the latest check, so it would be frozen too).
+      # A target removed by a reload loses its series and resolves; a target not yet checked
+      # since the start or reload has none and is not covered.
+      - alert: PulsewatchChecksStalled
+        expr: |
+          (
+            time() - pulsewatch_last_check_timestamp_seconds
+            > on(target) clamp_min(3 * pulsewatch_check_interval_seconds, 120)
+          )
+          * on(target) group_left(name) group by (target, name) (pulsewatch_up)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.name }} hasn't been checked for {{ $value | humanizeDuration }}"
+          description: >-
+            The latest check of {{ $labels.name }} (target {{ $labels.target }}) finished more
+            than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so
+            no alert would say it is down. Look at Pulsewatch's log, and restart it.
 
       # Pulsewatch itself: without a scrape none of the rules above can fire.
       - alert: PulsewatchScrapeFailing

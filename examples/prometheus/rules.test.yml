@@ -172,6 +172,146 @@ tests:
               summary: "The certificate of Cert expires in 13d 23h 49m 0s"
               description: "The TLS certificate checked by target cert expires in less than 14 days. Renew it."
 
+  # Stalled checks, interval 1 minute (limit 3 minutes). The last check of web finishes at
+  # 3m, then none until 14m: more than 180 s old from 7m (at 6m it is exactly 180 s, not
+  # over), so it fires at 12m, and resolves with the check at 14m. It is in maintenance the
+  # whole time, which doesn't silence it. ok is checked every minute and never alerts.
+  - interval: 1m
+    input_series:
+      - series: 'pulsewatch_up{target="web",name="Web",type="http"}'
+        values: "1x16"
+      - series: 'pulsewatch_maintenance{target="web"}'
+        values: "1x16"
+      - series: 'pulsewatch_last_check_timestamp_seconds{target="web"}'
+        values: "0 60 120 180x10 840 900 960"
+      - series: 'pulsewatch_check_interval_seconds{target="web"}'
+        values: "60x16"
+      - series: 'pulsewatch_up{target="ok",name="OK",type="http"}'
+        values: "1x16"
+      - series: 'pulsewatch_last_check_timestamp_seconds{target="ok"}'
+        values: "0+60x16"
+      - series: 'pulsewatch_check_interval_seconds{target="ok"}'
+        values: "60x16"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: PulsewatchChecksStalled
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PulsewatchChecksStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: web
+              name: Web
+            exp_annotations:
+              summary: "Web hasn't been checked for 9m 0s"
+              description: "The latest check of Web (target web) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
+      - eval_time: 14m
+        alertname: PulsewatchChecksStalled
+        exp_alerts: []
+
+  # A stalled target removed by a reload at 10m: /metrics stops writing its series (stale in
+  # Prometheus), so the alert firing since 9m resolves instead of firing on.
+  - interval: 1m
+    input_series:
+      - series: 'pulsewatch_up{target="gone",name="Gone",type="http"}'
+        values: "1x9 stale"
+      - series: 'pulsewatch_last_check_timestamp_seconds{target="gone"}'
+        values: "0x9 stale"
+      - series: 'pulsewatch_check_interval_seconds{target="gone"}'
+        values: "60x9 stale"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PulsewatchChecksStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: gone
+              name: Gone
+            exp_annotations:
+              summary: "Gone hasn't been checked for 9m 0s"
+              description: "The latest check of Gone (target gone) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
+      - eval_time: 10m
+        alertname: PulsewatchChecksStalled
+        exp_alerts: []
+
+  # Intervals other than a minute:
+  # - fast (10 s) stops at 3m: the limit is 2 minutes, not 30 s, so pending from 6m (at 5m
+  #   exactly 120 s), firing at 11m;
+  # - slow (5 minutes) is checked every 5 minutes and never alerts, though its last check is
+  #   up to 4 minutes old (a fixed 3-minute limit would fire);
+  # - stuck (5 minutes) is checked at 0, 5m and 10m, then no more: over 15 minutes from 26m
+  #   (exactly 900 s at 25m), firing at 31m;
+  # - shortened (reloaded at 4m from 5 minutes to 1 minute) is 4 minutes behind its new
+  #   interval for a moment, then checked at 5m: pending only, never fires.
+  - interval: 1m
+    input_series:
+      - series: 'pulsewatch_up{target="fast",name="Fast",type="tcp"}'
+        values: "1x35"
+      - series: 'pulsewatch_last_check_timestamp_seconds{target="fast"}'
+        values: "0 60 120 180x32"
+      - series: 'pulsewatch_check_interval_seconds{target="fast"}'
+        values: "10x35"
+      - series: 'pulsewatch_up{target="slow",name="Slow",type="http"}'
+        values: "1x35"
+      - series: 'pulsewatch_last_check_timestamp_seconds{target="slow"}'
+        values: "0x4 300x4 600x4 900x4 1200x4 1500x4 1800x4 2100"
+      - series: 'pulsewatch_check_interval_seconds{target="slow"}'
+        values: "300x35"
+      - series: 'pulsewatch_up{target="stuck",name="Stuck",type="http"}'
+        values: "1x35"
+      - series: 'pulsewatch_last_check_timestamp_seconds{target="stuck"}'
+        values: "0x4 300x4 600x25"
+      - series: 'pulsewatch_check_interval_seconds{target="stuck"}'
+        values: "300x35"
+      - series: 'pulsewatch_up{target="shortened",name="Shortened",type="http"}'
+        values: "1x35"
+      - series: 'pulsewatch_last_check_timestamp_seconds{target="shortened"}'
+        values: "0x4 300+60x30"
+      - series: 'pulsewatch_check_interval_seconds{target="shortened"}'
+        values: "300x3 60x31"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PulsewatchChecksStalled
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PulsewatchChecksStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: fast
+              name: Fast
+            exp_annotations:
+              summary: "Fast hasn't been checked for 8m 0s"
+              description: "The latest check of Fast (target fast) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
+      - eval_time: 30m
+        alertname: PulsewatchChecksStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: fast
+              name: Fast
+            exp_annotations:
+              summary: "Fast hasn't been checked for 27m 0s"
+              description: "The latest check of Fast (target fast) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
+      - eval_time: 31m
+        alertname: PulsewatchChecksStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              target: fast
+              name: Fast
+            exp_annotations:
+              summary: "Fast hasn't been checked for 28m 0s"
+              description: "The latest check of Fast (target fast) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
+          - exp_labels:
+              severity: critical
+              target: stuck
+              name: Stuck
+            exp_annotations:
+              summary: "Stuck hasn't been checked for 21m 0s"
+              description: "The latest check of Stuck (target stuck) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
+
   # Pulsewatch can't be scraped from 1m: fires at 6m. PulsewatchMissing stays quiet, since
   # the up series is there.
   - interval: 1m

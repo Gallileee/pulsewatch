@@ -7,7 +7,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -191,5 +194,43 @@ func TestPrometheusLoadsRules(t *testing.T) {
 	want := "./examples/" + path.Dir(rulesFile) + ":/etc/prometheus/" + path.Dir(rulesFile) + ":ro"
 	if !slices.Contains(volumes, "./examples/prometheus.yml:/etc/prometheus/prometheus.yml:ro") || !slices.Contains(volumes, want) {
 		t.Errorf("prometheus volumes %v, want the config and %s", volumes, want)
+	}
+}
+
+var intervalLimit = regexp.MustCompile(`(?s)time\(\)\s*-\s*pulsewatch_last_check_timestamp_seconds\s*>\s*on\(target\)\s*clamp_min\((\d+)\s*\*\s*pulsewatch_check_interval_seconds,\s*(\d+)\)`)
+
+// PulsewatchChecksStalled measures the last check against each target's own interval (a
+// fixed limit would fire for targets checked every 5 minutes, or wait far too long for those
+// checked every 10 seconds), and its description says the same multiple.
+func TestStalledChecksUseTheTargetsInterval(t *testing.T) {
+	i := slices.IndexFunc(loadRules(t), func(r alertRule) bool { return r.Alert == "PulsewatchChecksStalled" })
+	if i < 0 {
+		t.Fatal("no PulsewatchChecksStalled alert")
+	}
+	r := loadRules(t)[i]
+	m := intervalLimit.FindStringSubmatch(r.Expr)
+	if m == nil {
+		t.Fatalf("expr %q doesn't compare the age of the last check with a multiple of the interval", r.Expr)
+	}
+	if want := "more than " + m[1] + " check intervals"; !strings.Contains(r.Annotations["description"], want) {
+		t.Errorf("description %q doesn't say %s check intervals", r.Annotations["description"], m[1])
+	}
+	if n, _ := strconv.Atoi(m[1]); n < 2 {
+		t.Errorf("limit of %s intervals: a check waiting for a free slot after a slow one would fire it", m[1])
+	}
+	// Prometheus sees a check up to a scrape interval late (examples/prometheus.yml): the lower
+	// bound must leave room for two scrapes.
+	var c struct {
+		Global struct {
+			ScrapeInterval string `yaml:"scrape_interval"`
+		} `yaml:"global"`
+	}
+	loadYAML(t, "prometheus.yml", &c)
+	scrape, err := time.ParseDuration(c.Global.ScrapeInterval)
+	if err != nil {
+		t.Fatalf("scrape_interval: %v", err)
+	}
+	if s, _ := strconv.Atoi(m[2]); time.Duration(s)*time.Second < 2*scrape {
+		t.Errorf("lower bound %ss is less than two scrapes of %s", m[2], scrape)
 	}
 }

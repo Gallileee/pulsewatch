@@ -1,5 +1,79 @@
 # Progress log
 
+## 2026-12-12 (Friday sprint): alert when a target's checks stop
+
+Why: next step 3. If a target's checks stopped while Pulsewatch kept running (a stuck
+checker, a monitor that didn't come back after a reload), its series stayed at the last
+value forever and no rule could notice: the target was silently unwatched.
+
+Done:
+- `/metrics`: `pulsewatch_last_check_timestamp_seconds{target}` (when the latest check
+  finished: its start plus its duration, in Unix seconds with milliseconds) and
+  `pulsewatch_check_interval_seconds{target}` (the configured interval, carried in
+  `metrics.Target.Interval`). Like the other per-target series they appear with a target's
+  first check; every finished check moves the timestamp, maintenance and failures included.
+  A reload keeps a kept target's last check (resetting it would hide a stall) and takes its
+  new interval; a removed target loses its series (so it can't look stalled forever).
+- `examples/prometheus/rules.yml`: **PulsewatchChecksStalled** (critical, `for: 5m`):
+  `time() - pulsewatch_last_check_timestamp_seconds > on(target) clamp_min(3 *
+  pulsewatch_check_interval_seconds, 120)`, named via `group_left(name)` from `pulsewatch_up`.
+  The threshold is documented in the rule: normal gaps are under 2 intervals (the loop waits
+  an interval after each check, and a check ends within its timeout, which is shorter than
+  the interval), plus waiting for `max_concurrent` and the 30 s scrape; at least 2 minutes for
+  short intervals. A 1-minute target alerts 8 minutes after its last check, a 5-minute one
+  after 20.
+- `rules.test.yml`: 3 new promtool tests: 1-minute interval (exactly 3 intervals is not over:
+  pending from 7m, firing at 12m not 11m, resolved by the next check, fires during
+  maintenance, a target checked on time stays quiet); a removed target's series going stale
+  resolves its firing alert; other intervals (10 s target held at the 2-minute floor, 5-minute
+  target checked on time never alerts, a stuck 5-minute target fires at 31m not 30m, a reload
+  that shortens the interval is only pending).
+- Go tests: `TestLastCheckTimestamp` (value, every status counts, reload keeps / drops / adds),
+  `TestWriteTo` and `TestSetTargetsKeepsTheCounters` extended, `TestReloadLeavesNoStaleLastCheck`
+  through the real runner's `reload`, `TestStalledChecksUseTheTargetsInterval` (the rule
+  compares with a multiple of the target's interval, its description names the same multiple,
+  at least 2 intervals, a floor of at least two scrapes of `examples/prometheus.yml`). The
+  dashboard and rule consistency tests pick the new metrics up from `/metrics` by themselves.
+- Grafana: a *Since the last check* bar gauge (time since the latest check in intervals,
+  green / orange from 2 / red from 3, as the alert).
+- CI: `prometheus-smoke.sh` also fails if PulsewatchChecksStalled is pending or firing for the
+  Compose stack, and checks every target has a last check within 3 intervals (the join works
+  on real data).
+- README (metrics, alert rules, dashboard, Limits), CHANGELOG: a new "Unreleased" section
+  above the earlier one (which becomes v0.8.0).
+
+Verified:
+- `go vet ./...`, `gofmt -l .` clean, `go test -count=1 ./...` all 11 packages pass, 151
+  top-level tests (148 before; Windows, Go 1.27.4), `go build` ok.
+- promtool 3.1.0 for Windows (scratchpad, sha256 matches the release's sha256sums.txt):
+  `check rules` (7 rules), `check config`, `test rules` pass.
+- Mutation check: 20/20 killed (13 against the Go tests: start instead of end of the check,
+  whole seconds, maintenance checks not counted, interval in ms, reload keeps the old interval,
+  reload resets kept series, removed target kept, extra labels, interval not passed from the
+  config, floor below two scrapes, 1 interval, description drift, metric renamed; 7 against
+  the promtool tests: `>=` at the limit, no floor, a fixed 3-minute limit, 4 intervals, a
+  3-minute floor, silenced by maintenance, `for: 4m`).
+- workflow-guard (local checkout) on both workflows: 0 findings.
+
+Not verified: the Compose smoke additions run only in CI (no Docker here). No real stall was
+produced against a live Prometheus: the rule is checked by promtool and the metrics by Go.
+
+Decisions: maintenance does not silence this alert, unlike the down and degraded ones:
+checks go on during maintenance, so a stall then is still a Pulsewatch fault, and
+`pulsewatch_maintenance` is only updated by checks, so a stall during a window would freeze it
+at 1 and hide the stall for good. A target that never finishes its first check has no series
+and isn't covered (checks always end at their timeout, so that needs a monitor that never
+started; README Limits). No recording rule for the interval ratio (the rule stays readable
+on its own).
+
+Next steps (step 3 of the list below is done by this entry):
+1. An "unwatched since start" signal: a per-target registration time, so a target that never
+   gets its first check after a start or reload is caught too.
+2. A Pulsewatch self-check endpoint (`/healthz` failing when any target is overdue), for
+   setups without Prometheus, such as an outside uptime check.
+3. Refresh docs/grafana-dashboard.png from the CI artifact so it shows the new panel (the
+   CI viewport may need to be taller to include it).
+
 ## 2026-12-11 (Friday sprint): Prometheus alert rules
 
 Why: next step 2. Compose scraped `/metrics` and Grafana showed it, but nothing alerted from
