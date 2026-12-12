@@ -66,6 +66,12 @@ Verified:
   down rule without `equal`, the critical route matching warning, the critical route sending
   to default).
 - workflow-guard (local checkout) on ci.yml: 0 findings.
+- CI (run 48993920788) all 6 jobs green. compose: without the profile "2 DNS lookups, 2
+  failed, no Alertmanager, 0 notification errors, 0 dropped"; with it Prometheus found
+  Alertmanager, PulsewatchTargetDown for Closed port was active there and webhook-log printed
+  `critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down` ("sent 1
+  alert notifications, 0 errors"). rules: all 7 alerts routed (PulsewatchChecksStalled from
+  #17 to `critical`), 3 inhibited, 4 active.
 
 Not verified: Docker isn't installed here, so the Compose part (profile, DNS discovery with
 and without the profile, delivery inside Compose) is checked only by CI. No real chat or
