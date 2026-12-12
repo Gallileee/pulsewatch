@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — Prometheus alert rules
+## v0.8.0 — Prometheus alert rules (2026-12-12)
 
 - **Prometheus alert rules** in `examples/prometheus/rules.yml`, loaded by the Compose
   Prometheus: a target down for 5 minutes outside maintenance (critical), degraded for 15
