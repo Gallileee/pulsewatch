@@ -220,7 +220,7 @@ targets in maintenance, the next certificate to expire, each target's state over
 uptime over the chosen range, p95 check duration, checks per minute by result, the time
 left on each certificate, and the time since each target's latest check (in intervals). A *Target* filter at the top narrows it down. Viewing needs no
 login; to edit, sign in as `admin` (password `admin`, or `GRAFANA_ADMIN_PASSWORD` from
-`.env`). Grafana listens on 127.0.0.1 only. The dashboard is provisioned from the repo, so
+`.env`). Prometheus and Grafana listen on 127.0.0.1 only (neither asks for a login to look). The dashboard is provisioned from the repo, so
 changes made in Grafana can't be saved: edit
 [examples/grafana/dashboards/pulsewatch.json](examples/grafana/dashboards/pulsewatch.json)
 instead (a test checks it only uses metrics and labels that `/metrics` writes).

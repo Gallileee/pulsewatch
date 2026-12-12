@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Compose Prometheus listens on 127.0.0.1:9090 only, like Grafana and Alertmanager: it has
+  no login, so it was open to the whole network. Use an SSH tunnel or a reverse proxy with
+  authentication to reach it from elsewhere.
 - **Alertmanager in Compose (optional):** `docker compose --profile alerts up` also starts
   Alertmanager on http://localhost:9093 (127.0.0.1 only) with
   `examples/alertmanager/alertmanager.yml`, and `webhook-log`, which prints every notification

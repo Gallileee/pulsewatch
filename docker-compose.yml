@@ -22,7 +22,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.1.0
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090" # no login: this machine only, like Grafana
     volumes:
       - ./examples/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       # The alerting rules (rule_files in prometheus.yml); see the Alerts page on :9090.

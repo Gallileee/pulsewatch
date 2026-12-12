@@ -331,12 +331,15 @@ func TestComposeAlertmanager(t *testing.T) {
 			t.Errorf("service %s: missing or in profiles %v; plain docker compose up should start it", name, s.Profiles)
 		}
 	}
+	// Only the status page is meant to be reached from other machines; Prometheus,
+	// Grafana and Alertmanager have no login (or a default one) and stay on 127.0.0.1.
 	for name, s := range compose.Services {
-		if slices.Contains(s.Profiles, "alerts") {
-			for _, p := range s.Ports {
-				if !strings.HasPrefix(p, "127.0.0.1:") {
-					t.Errorf("service %s publishes %s on every interface, want 127.0.0.1", name, p)
-				}
+		if name == "pulsewatch" {
+			continue
+		}
+		for _, p := range s.Ports {
+			if !strings.HasPrefix(p, "127.0.0.1:") {
+				t.Errorf("service %s publishes %s on every interface, want 127.0.0.1", name, p)
 			}
 		}
 	}
