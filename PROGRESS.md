@@ -2,7 +2,7 @@
 
 ## 2026-12-12: alert messages (templates, status page link); stalled silences down/degraded
 
-Why: next steps 1 and 2 below. Chat and email receivers write their own message (only a
+Why: next steps 1 and 2 of the "Compose Prometheus on 127.0.0.1" entry below. Chat and email receivers write their own message (only a
 webhook gets the fixed JSON), and the alerts had no link to the status page. The owner (via
 the lead) decided PulsewatchChecksStalled should silence its target's down and degraded
 alerts. Plan: the follow-up section of docs/plans/2026-12-12-alertmanager.md.
@@ -39,8 +39,8 @@ Done:
 - README, CHANGELOG (Unreleased), plan.
 
 Verified:
-- `go vet ./...`, `gofmt -l .` clean; `go test -count=1 ./...` all 11 packages pass, 160
-  top-level tests (Windows, Go 1.27.4).
+- `go vet ./...`, `gofmt -l .` clean; `go test -count=1 ./...` all 11 packages pass, 161
+  top-level tests after merging main (Windows, Go 1.27.4).
 - promtool 3.1.0: `check config examples/prometheus.yml`, `check rules`, `test rules` pass.
   amtool 0.35.1 (zips sha256-checked against the releases' sha256sums.txt): `check-config`
   passes; `alertmanager-test.sh` passes locally (`PYTHON=python`).
@@ -63,12 +63,32 @@ lines in the stack) is checked only by CI. No real Slack/Discord/email delivery 
 stays deferred); the receiver example is only checked by `amtool check-config`.
 
 Next steps:
-1. Refresh docs/grafana-dashboard.png so it shows the *Since the last check* panel (in
-   progress in a parallel change).
-2. A runbook link per alert (a `runbook_url` annotation to a docs/alerts.md section saying
+1. A runbook link per alert (a `runbook_url` annotation to a docs/alerts.md section saying
    what to check), shown by the template under the status page link.
+2. See a templated message delivered in CI: Mailpit in the `alerts` profile with an
+   `email_configs` receiver using the templates, and the compose smoke reading the email.
 3. Release the Unreleased section as v0.9.0 (Alertmanager in Compose, stalled-checks alert,
-   messages), once the owner says so.
+   messages, dashboard panel), once the owner says so.
+## 2026-12-12: dashboard screenshot and the "Since the last check" panel
+
+Why: next step 3 below (owner: go on with the next steps). The CI screenshot cut the new
+panel off, and it showed the 10s-interval "Self" target at 2.8 intervals (orange, close to
+red) on a healthy stack: Prometheus scrapes every 30s, so a 10s target always looks 1-4
+intervals old, while the rule's 2-minute floor keeps it from firing.
+
+Done: the panel divides the age by `clamp_min(3 * interval, 120)` like the rule and shows a
+percentage (orange from 67%, red at 100%); the CI screenshot is 1440x1450 so the panel fits;
+`docs/grafana-dashboard.png` replaced by the CI artifact of this PR;
+`TestLastCheckPanelMatchesStalledRule` keeps the panel's multiple, floor, unit and red step in
+step with the rule. README, CHANGELOG.
+
+Verified: `go vet`, `gofmt -l`, `go test -count=1 ./...`; 4/4 mutants of the panel (floor,
+plain interval, unit, red step) fail the test; the CI compose job's panels all get data.
+
+Next steps:
+1. A Pulsewatch self-check endpoint (`/healthz` failing when a target is overdue).
+2. A per-target registration time, so a target that never finishes its first check is caught.
+3. A dashboard link from the alert messages (see the alert-messages entry once merged).
 
 ## 2026-12-12: Compose Prometheus on 127.0.0.1
 
@@ -281,7 +301,7 @@ Done:
 
 Verified:
 - `go vet ./...`, `gofmt -l .` clean, `go test -count=1 ./...` all 11 packages pass, 148
-  top-level tests (Windows, Go 1.27.4).
+  top-level tests after merging main (Windows, Go 1.27.4).
 - promtool 3.1.0 for Windows (downloaded to the scratchpad, sha256 checked against the
   release's sha256sums.txt): `check config examples/prometheus.yml` and `test rules` pass.
 - Mutation check: 25/25 killed (14 against the Go tests: renamed metric, label in `on`,

@@ -764,7 +764,7 @@
     {
       "type": "bargauge",
       "title": "Since the last check",
-      "description": "Time since each target's latest check finished, in check intervals. Normally under 2; PulsewatchChecksStalled fires after 3 (at least 2 minutes) for 5 minutes.",
+      "description": "Time since each target's latest check finished, as a share of the PulsewatchChecksStalled limit: 3 of its check intervals, at least 2 minutes. The alert fires after 5 minutes over 100%. Prometheus scrapes every 30s, so a target checked every 10s can show up to about 35% when all is well.",
       "targets": [
         {
           "datasource": {
@@ -772,7 +772,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "(time() - pulsewatch_last_check_timestamp_seconds{target=~\"$target\"}) / on(target) pulsewatch_check_interval_seconds",
+          "expr": "(time() - pulsewatch_last_check_timestamp_seconds{target=~\"$target\"}) / on(target) clamp_min(3 * pulsewatch_check_interval_seconds, 120)",
           "legendFormat": "{{target}}",
           "instant": true,
           "range": false
@@ -780,7 +780,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "none",
+          "unit": "percentunit",
           "min": 0,
           "color": {
             "mode": "thresholds"
@@ -794,16 +794,16 @@
               },
               {
                 "color": "orange",
-                "value": 2
+                "value": 0.67
               },
               {
                 "color": "red",
-                "value": 3
+                "value": 1
               }
             ]
           },
-          "decimals": 1,
-          "max": 4
+          "decimals": 0,
+          "max": 1.25
         },
         "overrides": []
       },
