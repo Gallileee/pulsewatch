@@ -13,7 +13,7 @@
   tests cover the limit to the minute, short and long intervals, a reload that shortens the
   interval and a removed target. The Grafana dashboard has a *Since the last check* panel.
 
-## Unreleased — Prometheus alert rules
+## v0.8.0 — Prometheus alert rules (2026-12-12)
 
 - **Prometheus alert rules** in `examples/prometheus/rules.yml`, loaded by the Compose
   Prometheus: a target down for 5 minutes outside maintenance (critical), degraded for 15
