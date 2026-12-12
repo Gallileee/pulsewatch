@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,13 +11,14 @@ import (
 
 func TestWriteTo(t *testing.T) {
 	m := New("v0.1.0", []Target{
-		{ID: "web", Name: `Web "main"`, Type: "http"},
-		{ID: "cert", Name: "Cert", Type: "tls"},
+		{ID: "web", Name: `Web "main"`, Type: "http", Interval: time.Minute},
+		{ID: "cert", Name: "Cert", Type: "tls", Interval: 90 * time.Second},
 		{ID: "idle", Name: "Never checked", Type: "dns"},
 	})
 	m.Observe(check.Result{TargetID: "web", Status: check.Up, Latency: 80 * time.Millisecond})
 	m.Observe(check.Result{TargetID: "web", Status: check.Down, Latency: 3 * time.Second})
-	m.Observe(check.Result{TargetID: "web", Status: check.Degraded, Latency: 20 * time.Second})
+	// The latest check started at 1800000000.25 and took 20 s.
+	m.Observe(check.Result{TargetID: "web", Status: check.Degraded, Latency: 20 * time.Second, At: time.Unix(1800000000, 250e6)})
 	expiry := time.Unix(1800000000, 0)
 	m.Observe(check.Result{TargetID: "cert", Status: check.Up, Latency: 10 * time.Millisecond, CertExpiry: &expiry})
 	m.Observe(check.Result{TargetID: "unknown", Status: check.Up})
@@ -47,6 +49,11 @@ func TestWriteTo(t *testing.T) {
 		`pulsewatch_incident_open{target="web"} 1`,
 		`pulsewatch_incident_open{target="cert"} 0`,
 		`pulsewatch_tls_cert_expiry_timestamp_seconds{target="cert"} 1.8e+09`,
+		`# TYPE pulsewatch_last_check_timestamp_seconds gauge`,
+		`pulsewatch_last_check_timestamp_seconds{target="web"} 1.80000002025e+09`,
+		`# TYPE pulsewatch_check_interval_seconds gauge`,
+		`pulsewatch_check_interval_seconds{target="web"} 60`,
+		`pulsewatch_check_interval_seconds{target="cert"} 90`,
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("missing %s", want)
@@ -66,10 +73,10 @@ func TestQuote(t *testing.T) {
 }
 
 func TestSetTargetsKeepsTheCounters(t *testing.T) {
-	m := New("v1", []Target{{ID: "web", Name: "Web", Type: "http"}, {ID: "old", Name: "Old", Type: "http"}})
+	m := New("v1", []Target{{ID: "web", Name: "Web", Type: "http", Interval: time.Minute}, {ID: "old", Name: "Old", Type: "http"}})
 	m.Observe(check.Result{TargetID: "web", Status: check.Up, Latency: time.Millisecond})
 	m.Observe(check.Result{TargetID: "old", Status: check.Up, Latency: time.Millisecond})
-	m.SetTargets([]Target{{ID: "db", Name: "Database", Type: "tls"}, {ID: "web", Name: "Website", Type: "http"}})
+	m.SetTargets([]Target{{ID: "db", Name: "Database", Type: "tls"}, {ID: "web", Name: "Website", Type: "http", Interval: 5 * time.Minute}})
 	m.Observe(check.Result{TargetID: "web", Status: check.Up, Latency: time.Millisecond})
 	m.Observe(check.Result{TargetID: "db", Status: check.Up, Latency: time.Millisecond})
 	m.Observe(check.Result{TargetID: "old", Status: check.Up, Latency: time.Millisecond}) // a late result
@@ -83,6 +90,7 @@ func TestSetTargetsKeepsTheCounters(t *testing.T) {
 		`pulsewatch_checks_total{target="web",status="up"} 2`,
 		`pulsewatch_up{target="web",name="Website",type="http"} 1`,
 		`pulsewatch_checks_total{target="db",status="up"} 1`,
+		`pulsewatch_check_interval_seconds{target="web"} 300`, // the new interval
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %s in\n%s", want, out)
@@ -104,5 +112,72 @@ func TestSetTargetsKeepsTheCounters(t *testing.T) {
 	}
 	if want := `pulsewatch_checks_total{target="old",status="up"} 1`; !strings.Contains(b.String(), want) {
 		t.Errorf("no %s in\n%s", want, b.String())
+	}
+}
+
+func metricsText(t *testing.T, m *Metrics) string {
+	t.Helper()
+	var b strings.Builder
+	if _, err := m.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// pulsewatch_last_check_timestamp_seconds is what PulsewatchChecksStalled compares with the
+// interval: every finished check moves it, whatever its status, and a reload must neither
+// reset a kept target's (that would hide a stall) nor keep a removed target's (that would
+// look stalled forever).
+func TestLastCheckTimestamp(t *testing.T) {
+	at := time.Unix(1800000000, 0)
+	m := New("v1", []Target{
+		{ID: "web", Name: "Web", Type: "http", Interval: time.Minute},
+		{ID: "old", Name: "Old", Type: "http", Interval: 30 * time.Second},
+		{ID: "idle", Name: "Idle", Type: "http", Interval: time.Minute},
+	})
+	m.Observe(check.Result{TargetID: "web", Status: check.Up, At: at, Latency: 500 * time.Millisecond})
+	m.Observe(check.Result{TargetID: "old", Status: check.Up, At: at, Latency: time.Second})
+	out := metricsText(t, m)
+	for _, want := range []string{
+		`pulsewatch_last_check_timestamp_seconds{target="web"} 1.8000000005e+09`,
+		`pulsewatch_last_check_timestamp_seconds{target="old"} 1.800000001e+09`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("no %s in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `target="idle"`) {
+		t.Error("a target never checked has a last check")
+	}
+
+	// Failed, maintenance and degraded checks are checks too.
+	for i, status := range []check.Status{check.Down, check.Maintenance, check.Degraded} {
+		m.Observe(check.Result{TargetID: "web", Status: status, At: at.Add(time.Duration(i+1) * time.Minute), Latency: 2 * time.Second})
+		want := fmt.Sprintf(`pulsewatch_last_check_timestamp_seconds{target="web"} %s`, num(float64(1800000002+60*(i+1))))
+		if out := metricsText(t, m); !strings.Contains(out, want+"\n") {
+			t.Errorf("after a %s check: no %s in\n%s", status, want, out)
+		}
+	}
+
+	// Reload: web stays with a new interval and keeps its last check until it is checked
+	// again; old goes, with all its series; new has none until its first check.
+	m.SetTargets([]Target{
+		{ID: "web", Name: "Web", Type: "http", Interval: 10 * time.Second},
+		{ID: "new", Name: "New", Type: "http", Interval: time.Minute},
+	})
+	m.Observe(check.Result{TargetID: "old", Status: check.Up, At: at.Add(time.Hour)}) // late, from before the reload
+	out = metricsText(t, m)
+	for _, want := range []string{
+		`pulsewatch_last_check_timestamp_seconds{target="web"} 1.800000182e+09`,
+		`pulsewatch_check_interval_seconds{target="web"} 10`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("after the reload: no %s in\n%s", want, out)
+		}
+	}
+	for _, gone := range []string{`target="old"`, `target="new"`} {
+		if strings.Contains(out, gone) {
+			t.Errorf("after the reload: %s still listed in\n%s", gone, out)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
 )
@@ -16,9 +17,10 @@ import (
 // Buckets are the latency histogram's upper bounds, in seconds.
 var Buckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
-// Target describes a target for the labels.
+// Target describes a target for the labels, with its configured check interval.
 type Target struct {
 	ID, Name, Type string
+	Interval       time.Duration
 }
 
 type series struct {
@@ -32,6 +34,7 @@ type series struct {
 	open        float64
 	maintenance float64
 	certExpiry  float64
+	lastCheck   float64 // when the latest check finished, Unix seconds
 }
 
 // Metrics holds the counters of every target.
@@ -51,7 +54,7 @@ func New(version string, targets []Target) *Metrics {
 
 // SetTargets replaces the targets after a config reload. A target that stays keeps its
 // counters (Prometheus counters only go back to zero when the process restarts) and takes its
-// new name and type; a removed one disappears from the output.
+// new name, type and interval; a removed one disappears from the output.
 func (m *Metrics) SetTargets(targets []Target) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -86,6 +89,7 @@ func (m *Metrics) Observe(r check.Result) {
 	}
 	s.sum += seconds
 	s.count++
+	s.lastCheck = float64(r.At.Add(r.Latency).UnixMilli()) / 1000
 	if r.CertExpiry != nil {
 		s.certExpiry = float64(r.CertExpiry.Unix())
 	}
@@ -150,6 +154,16 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 
 	header("pulsewatch_incident_open", "gauge", "1 while the target has an open incident.")
 	m.each(func(s *series, l string) { fmt.Fprintf(&b, "pulsewatch_incident_open{%s} %s\n", l, num(s.open)) }, false)
+
+	header("pulsewatch_last_check_timestamp_seconds", "gauge", "When the latest check finished (Unix time).")
+	m.each(func(s *series, l string) {
+		fmt.Fprintf(&b, "pulsewatch_last_check_timestamp_seconds{%s} %s\n", l, num(s.lastCheck))
+	}, false)
+
+	header("pulsewatch_check_interval_seconds", "gauge", "The configured time between two checks of the target.")
+	m.each(func(s *series, l string) {
+		fmt.Fprintf(&b, "pulsewatch_check_interval_seconds{%s} %s\n", l, num(s.target.Interval.Seconds()))
+	}, false)
 
 	header("pulsewatch_tls_cert_expiry_timestamp_seconds", "gauge", "When the certificate expires (tls targets).")
 	m.each(func(s *series, l string) {
