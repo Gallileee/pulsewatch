@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/clock"
@@ -192,7 +193,7 @@ func targetIDs(cfg *config.Config) []string {
 func described(cfg *config.Config) []metrics.Target {
 	targets := make([]metrics.Target, len(cfg.Targets))
 	for i, t := range cfg.Targets {
-		targets[i] = metrics.Target{ID: t.ID, Name: t.Name, Type: t.Type}
+		targets[i] = metrics.Target{ID: t.ID, Name: t.Name, Type: t.Type, Interval: time.Duration(t.Interval)}
 	}
 	return targets
 }

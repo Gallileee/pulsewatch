@@ -13,8 +13,18 @@
   with a checksum-pinned `amtool`, tests routing and inhibition on a running Alertmanager, and
   waits for the real PulsewatchTargetDown of a closed port to reach the webhook in the Compose
   stack; a Go test keeps the config in step with the rules and Compose.
+- **Alert when a target's checks stop:** `/metrics` has two new gauges per checked target,
+  `pulsewatch_last_check_timestamp_seconds` (when its latest check finished) and
+  `pulsewatch_check_interval_seconds` (its configured interval). The new
+  **PulsewatchChecksStalled** rule (critical) fires when a target's latest check is more
+  than 3 of its own intervals old (at least 2 minutes) for 5 minutes: Pulsewatch runs and is
+  scraped, but that target is no longer watched, so no down alert could fire. Maintenance
+  doesn't silence it (checks go on during maintenance). A config reload keeps a kept
+  target's last check and drops a removed target's series, so neither fires falsely; promtool
+  tests cover the limit to the minute, short and long intervals, a reload that shortens the
+  interval and a removed target. The Grafana dashboard has a *Since the last check* panel.
 
-## Unreleased — Prometheus alert rules
+## v0.8.0 — Prometheus alert rules (2026-12-12)
 
 - **Prometheus alert rules** in `examples/prometheus/rules.yml`, loaded by the Compose
   Prometheus: a target down for 5 minutes outside maintenance (critical), degraded for 15

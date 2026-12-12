@@ -109,14 +109,19 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   - `/api/status` gives the page as JSON (CORS open: it's public).
   - `/metrics` is Prometheus text format: `pulsewatch_up`, `pulsewatch_degraded`,
     `pulsewatch_checks_total`, a `pulsewatch_check_duration_seconds` histogram,
-    `pulsewatch_incident_open`, `pulsewatch_maintenance` and
-    `pulsewatch_tls_cert_expiry_timestamp_seconds`. `pulsewatch_up` is 0 for a failure during
-    maintenance too, so an alert rule can say `pulsewatch_up == 0 unless on(target)
-    pulsewatch_maintenance == 1`.
+    `pulsewatch_incident_open`, `pulsewatch_maintenance`,
+    `pulsewatch_tls_cert_expiry_timestamp_seconds`,
+    `pulsewatch_last_check_timestamp_seconds` (when the latest check finished, Unix time) and
+    `pulsewatch_check_interval_seconds` (the configured interval). `pulsewatch_up` is 0 for a
+    failure during maintenance too, so an alert rule can say `pulsewatch_up == 0 unless
+    on(target) pulsewatch_maintenance == 1`.
   - **Prometheus alert rules:** [examples/prometheus/rules.yml](examples/prometheus/rules.yml)
     alerts when a target is down for 5 minutes outside maintenance (critical), degraded for
     15 minutes (warning), when a certificate expires in under 14 days (warning) or under 3
-    (critical), and when Prometheus can't scrape Pulsewatch or has no `pulsewatch` job at all.
+    (critical), when a target's checks have stopped (its latest check is more than 3 of its
+    intervals old, at least 2 minutes, for 5 minutes; critical, also during maintenance,
+    which doesn't pause the checks), and when Prometheus can't scrape Pulsewatch or has no
+    `pulsewatch` job at all.
     Each alert names the target and has `severity`, `summary` and `description`, ready for an
     Alertmanager. Unit tests next to it: `promtool test rules
     examples/prometheus/rules.test.yml`.
@@ -212,8 +217,8 @@ With Docker, `docker compose up --build` starts Pulsewatch on :8080 with the exa
 Prometheus on :9090 scraping it, and Grafana on http://localhost:3000, which opens the
 Pulsewatch dashboard: how many targets are down now (outside maintenance), open incidents,
 targets in maintenance, the next certificate to expire, each target's state over time,
-uptime over the chosen range, p95 check duration, checks per minute by result, and the time
-left on each certificate. A *Target* filter at the top narrows it down. Viewing needs no
+uptime over the chosen range, p95 check duration, checks per minute by result, the time
+left on each certificate, and the time since each target's latest check (in intervals). A *Target* filter at the top narrows it down. Viewing needs no
 login; to edit, sign in as `admin` (password `admin`, or `GRAFANA_ADMIN_PASSWORD` from
 `.env`). Grafana listens on 127.0.0.1 only. The dashboard is provisioned from the repo, so
 changes made in Grafana can't be saved: edit
@@ -408,9 +413,14 @@ reach different receivers, `equal` and `group_by` name labels the alerts have) a
   check, so a target checked hourly that fails once is "down" for the hour (Pulsewatch's own
   alerts wait for `failures_to_open` failed checks instead). The maintenance gauge is also
   as of the latest check, so a window that starts between two checks counts from the first
+<<<<<<< HEAD
   check in it.
 - The Compose Alertmanager is a single instance whose receivers only print to a log; a real
   setup needs your own receivers (and secrets, kept out of the repo).
+=======
+  check in it. The stalled-checks alert covers a target once it has been checked: one that
+  never finishes its first check after a start or reload has no last check to compare.
+>>>>>>> origin/main
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 
