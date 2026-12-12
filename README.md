@@ -245,7 +245,7 @@ critical: RESOLVED PulsewatchTargetDown target=closed-port: Closed port is down
 
 Prometheus finds Alertmanager by its Compose name (`dns_sd_configs` under `alerting:`), so
 without the profile it has no Alertmanager and doesn't try to send, rather than failing to
-reach one. To get the alerts somewhere real, replace the receivers' `webhook_configs` with
+reach one (it logs "Error refreshing DNS targets" every 30 seconds then, which is harmless). To get the alerts somewhere real, replace the receivers' `webhook_configs` with
 yours. Pulsewatch's own alerts (`alerts:` in its config) don't need Alertmanager at all. To
 use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job named
 `pulsewatch` (or rename it in both).

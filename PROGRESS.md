@@ -15,6 +15,9 @@ Done:
 - `examples/prometheus.yml` `alerting:` finds Alertmanager with `dns_sd_configs` (A record
   `alertmanager`, port 9093): without the profile the name doesn't resolve, so Prometheus has
   no Alertmanager and sends nothing, instead of a static target failing at every evaluation.
+  CI showed the lookup itself fails (Docker's DNS answers an unknown name with an error, also
+  as the absolute `alertmanager.`), so Prometheus logs "Error refreshing DNS targets" every
+  30s without the profile: harmless, documented, the smoke check prints the count.
 - `examples/alertmanager/alertmanager.yml` (no secrets): grouped by `alertname` + `target`;
   `severity="critical"` to receiver `critical` (group_wait 10s, repeat 1h), the rest to
   `default` (30s, 12h); both webhooks to webhook-log with `send_resolved`. Inhibition: a
@@ -35,8 +38,7 @@ Done:
   by `amtool alert add` (7 alerts on 4 targets: 3 inhibited, the others, incl. another
   target's degraded alert, active).
 - `.github/scripts/alertmanager-smoke.sh` (CI compose job): `off` after the default stack is
-  up (Prometheus did DNS lookups, found no Alertmanager, 0 lookup failures, 0 notification
-  errors); then `--profile alerts up -d --wait` before the screenshot, and `on` at the end:
+  up (Prometheus did DNS lookups, found no Alertmanager, 0 notification errors, 0 dropped); then `--profile alerts up -d --wait` before the screenshot, and `on` at the end:
   Prometheus found Alertmanager, the real PulsewatchTargetDown (`for: 5m`, rules unchanged)
   of "Closed port" is active in Alertmanager and webhook-log printed it on `critical`, no
   notification errors, no scrape alerts.
@@ -70,7 +72,9 @@ and without the profile, delivery inside Compose) is checked only by CI. No real
 email receiver (Discord stays deferred by the owner).
 
 Next steps:
-1. Bind Prometheus to 127.0.0.1 in Compose (next step 2 below).
+1. Bind Prometheus to 127.0.0.1 in Compose (next step 2 below). If the DNS error line every
+   30s without the profile bothers anyone: a longer `refresh_interval`, or an override file
+   with its own `alerting:` instead of the profile.
 2. Alertmanager template for nicer webhook/chat messages (summary + description + a link to
    the status page via `public_url`), once a real receiver is chosen.
 3. PulsewatchChecksStalled (merged alongside, critical) is routed to `critical` and covered by

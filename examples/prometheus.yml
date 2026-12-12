@@ -11,13 +11,13 @@ rule_files:
 # Firing alerts go to the Compose Alertmanager (docker compose --profile alerts up). It is
 # looked up by DNS rather than listed as a static target: without the profile the name doesn't
 # resolve, so Prometheus has no Alertmanager and sends nothing, instead of failing to reach one
-# at every evaluation. The trailing dot keeps the lookup to the Compose name: Docker's DNS
-# answers the host's search domains with errors, which Prometheus would log every 30s. With
-# your own Alertmanager, use static_configs with its address.
+# at every evaluation. It does log "Error refreshing DNS targets" every 30s then (Docker's DNS
+# answers an unknown name with an error, also as "alertmanager."); that's harmless. With your
+# own Alertmanager, use static_configs with its address.
 alerting:
   alertmanagers:
     - dns_sd_configs:
-        - names: [alertmanager.]
+        - names: [alertmanager]
           type: A
           port: 9093
 

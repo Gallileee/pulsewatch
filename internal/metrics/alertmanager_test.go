@@ -374,19 +374,18 @@ func TestComposeAlertmanager(t *testing.T) {
 	found := false
 	for _, a := range prom.Alerting.Alertmanagers {
 		// A static target that isn't running would be an error at every evaluation with
-		// alerts; a DNS name that doesn't resolve is just no Alertmanager. The name is fully
-		// qualified: with the search domains, Docker's DNS answers errors (seen in CI).
+		// alerts; a DNS name that doesn't resolve is just no Alertmanager.
 		if len(a.StaticConfigs) > 0 {
 			t.Error("prometheus.yml: static Alertmanager targets fail while the alerts profile is off; use dns_sd_configs")
 		}
 		for _, d := range a.DNSSDConfigs {
-			if slices.Contains(d.Names, "alertmanager.") && d.Type == "A" && d.Port == 9093 {
+			if slices.Contains(d.Names, "alertmanager") && d.Type == "A" && d.Port == 9093 {
 				found = true
 			}
 		}
 	}
 	if !found {
-		t.Errorf("prometheus.yml alerting %+v doesn't find the alertmanager service (A record of \"alertmanager.\", port 9093)", prom.Alerting)
+		t.Errorf("prometheus.yml alerting %+v doesn't find the alertmanager service (A record, port 9093)", prom.Alerting)
 	}
 	if !slices.Contains(am.Ports, "127.0.0.1:9093:9093") {
 		t.Errorf("alertmanager ports %v, want 127.0.0.1:9093:9093", am.Ports)

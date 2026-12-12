@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Checks the Compose stack's Prometheus with and without the "alerts" profile:
 #   alertmanager-smoke.sh off   plain `docker compose up`: Prometheus looked Alertmanager up,
-#                               found none, and has no DNS or notification errors.
+#                               found none, and neither failed nor dropped a notification.
+#                               (The lookups themselves fail: Docker's DNS answers the unknown
+#                               name with errors, which Prometheus logs every 30s.)
 #   alertmanager-smoke.sh on    after `docker compose --profile alerts up`: Prometheus found
 #                               Alertmanager, the CI config's "Closed port" target's real
 #                               PulsewatchTargetDown (for: 5m) reached it and was delivered to
@@ -28,7 +30,7 @@ off)
   errors=$(metric prometheus_notifications_errors_total)
   dropped=$(metric prometheus_notifications_dropped_total)
   echo "without the alerts profile: $lookups DNS lookups, $failures failed, no Alertmanager, $errors notification errors, $dropped dropped"
-  [ "$failures" -eq 0 ] && [ "$errors" -eq 0 ] || exit 1
+  [ "$errors" -eq 0 ] && [ "$dropped" -eq 0 ] || exit 1
   ;;
 on)
   # Up to 30s until Prometheus looks the name up again, then 5 minutes of `for` from the time

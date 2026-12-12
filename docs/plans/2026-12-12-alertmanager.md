@@ -12,7 +12,8 @@ the rules routable without a chat service secret (Discord is deferred).
 2. `examples/prometheus.yml` sends alerts to the Compose Alertmanager without breaking the
    default stack: it finds Alertmanager by DNS (`dns_sd_configs`), so with the profile off the
    name doesn't resolve, the list of Alertmanagers is empty and Prometheus sends nothing (no
-   errors), and with the profile on it is found within the refresh interval.
+   notification errors; CI showed it logs the failed lookup every 30s), and with the profile on
+   it is found within the refresh interval.
 3. `examples/alertmanager/alertmanager.yml`, no secrets: alerts grouped by alert and target;
    critical alerts to a `critical` receiver (sooner, repeated hourly), the rest to `default`;
    both are webhooks to the receiver, which logs which receiver got what. Inhibition:
@@ -28,7 +29,7 @@ the rules routable without a chat service secret (Discord is deferred).
    alert is never less severe than its target) and with Compose (profile, 127.0.0.1, config
    mount, webhook host, Prometheus's `dns_sd_configs` name and port).
 5. CI compose job: with the profile off Prometheus has no Alertmanager and no notification
-   or DNS errors; then the profile is started and the real PulsewatchTargetDown of the CI
+   errors or drops; then the profile is started and the real PulsewatchTargetDown of the CI
    config's "Closed port" target (the rule unchanged, `for: 5m`) reaches Alertmanager and is
    delivered to the `critical` receiver.
 6. README, CHANGELOG (new "Unreleased"), PROGRESS.
