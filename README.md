@@ -218,7 +218,7 @@ Prometheus on :9090 scraping it, and Grafana on http://localhost:3000, which ope
 Pulsewatch dashboard: how many targets are down now (outside maintenance), open incidents,
 targets in maintenance, the next certificate to expire, each target's state over time,
 uptime over the chosen range, p95 check duration, checks per minute by result, the time
-left on each certificate, and the time since each target's latest check (in intervals). A *Target* filter at the top narrows it down. Viewing needs no
+left on each certificate, and how close each target's latest check is to the stalled-check limit (as a percentage). A *Target* filter at the top narrows it down. Viewing needs no
 login; to edit, sign in as `admin` (password `admin`, or `GRAFANA_ADMIN_PASSWORD` from
 `.env`). Prometheus and Grafana listen on 127.0.0.1 only (neither asks for a login to look). The dashboard is provisioned from the repo, so
 changes made in Grafana can't be saved: edit
