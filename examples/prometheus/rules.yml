@@ -5,6 +5,9 @@
 # The scrape job is called "pulsewatch" here, as in ../prometheus.yml: rename it in both.
 # pulsewatch_up and pulsewatch_degraded carry the target's name; the other metrics only its
 # ID, so the certificate and stalled-check alerts take the name from pulsewatch_up.
+# status_page links to the status page given as the external label status_page in
+# ../prometheus.yml (to the target's entry, #target-<id>, where there is a target); without
+# that label it is empty. ../alertmanager/templates/pulsewatch.tmpl puts it in the messages.
 groups:
   - name: pulsewatch
     rules:
@@ -17,6 +20,7 @@ groups:
           severity: critical
         annotations:
           summary: "{{ $labels.name }} is down"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
           description: >-
             The latest checks of {{ $labels.name }} (target {{ $labels.target }},
             {{ $labels.type }}) have failed for 5 minutes, outside any maintenance window.
@@ -29,6 +33,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.name }} is degraded"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
           description: >-
             The checks of {{ $labels.name }} (target {{ $labels.target }}) have been degraded
             (slow, or a certificate about to expire) for 15 minutes.
@@ -47,6 +52,7 @@ groups:
           severity: warning
         annotations:
           summary: "The certificate of {{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
           description: >-
             The TLS certificate checked by target {{ $labels.target }} expires in less than
             14 days. Renew it.
@@ -60,6 +66,7 @@ groups:
           severity: critical
         annotations:
           summary: "The certificate of {{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
           description: >-
             The TLS certificate checked by target {{ $labels.target }} expires in less than
             3 days (a negative time means it has expired). Renew it now.
@@ -88,6 +95,7 @@ groups:
           severity: critical
         annotations:
           summary: "{{ $labels.name }} hasn't been checked for {{ $value | humanizeDuration }}"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
           description: >-
             The latest check of {{ $labels.name }} (target {{ $labels.target }}) finished more
             than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so
@@ -101,6 +109,7 @@ groups:
           severity: critical
         annotations:
           summary: "Prometheus can't scrape Pulsewatch at {{ $labels.instance }}"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}{{ end }}"
           description: >-
             The scrape of {{ $labels.instance }} (job {{ $labels.job }}) has failed for
             5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.
@@ -112,6 +121,7 @@ groups:
           severity: critical
         annotations:
           summary: "Prometheus has no Pulsewatch scrape job"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}{{ end }}"
           description: >-
             There has been no up{job="pulsewatch"} series for 5 minutes: the scrape job was
             removed or renamed, so nothing watches the targets.

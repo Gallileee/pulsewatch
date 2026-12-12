@@ -122,16 +122,25 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     intervals old, at least 2 minutes, for 5 minutes; critical, also during maintenance,
     which doesn't pause the checks), and when Prometheus can't scrape Pulsewatch or has no
     `pulsewatch` job at all.
-    Each alert names the target and has `severity`, `summary` and `description`, ready for an
-    Alertmanager. Unit tests next to it: `promtool test rules
-    examples/prometheus/rules.test.yml`.
+    Each alert names the target and has `severity`, `summary`, `description` and
+    `status_page`, a link to the target on the status page (to the page for the scrape
+    alerts), ready for an Alertmanager. The link's address is the `status_page` external label
+    in [examples/prometheus.yml](examples/prometheus.yml) (`http://localhost:8080`, the
+    Compose status page; put your `public_url` there; without it the link is empty). Unit
+    tests next to it: `promtool test rules examples/prometheus/rules.test.yml`.
   - **Alertmanager example:**
     [examples/alertmanager/alertmanager.yml](examples/alertmanager/alertmanager.yml) routes
     those alerts, one notification per alert and target: critical ones to a `critical`
     receiver (after 10 seconds, repeated hourly), warnings to `default` (repeated every 12
     hours). A certificate alert silences the degraded alert of the same target (a certificate
-    inside `warn_days` makes the check degraded too). Both receivers are webhooks to a small
-    logger, so it needs no secrets; swap in your Slack, email or Discord receiver.
+    inside `warn_days` makes the check degraded too), and stalled checks silence the target's
+    down and degraded alerts (they are frozen at its last check; the stalled alert is the one
+    to act on). Both receivers are webhooks to a small logger, so it needs no secrets; swap in
+    your Slack, email or Discord receiver. For those,
+    [templates/pulsewatch.tmpl](examples/alertmanager/templates/pulsewatch.tmpl) writes the
+    message: a title like `FIRING (critical): Closed port is down` and a body with the
+    target, since when (from when to when once resolved), the description and the status page
+    link. The config shows, commented out, a Slack, Discord and email receiver using it.
   - **Grafana dashboard:** [examples/grafana](examples/grafana) holds a dashboard on these
     metrics and the files that provision it, used by `docker compose up` (see
     [Running it](#running-it)).
@@ -236,17 +245,35 @@ docker compose logs -f webhook-log      # the notifications Alertmanager sends
 
 That also starts Alertmanager on http://localhost:9093 (127.0.0.1 only) with
 [examples/alertmanager/alertmanager.yml](examples/alertmanager/alertmanager.yml), and
-`webhook-log`, a few lines of Python that print each notification it is sent:
+`webhook-log`, a few lines of Python that print each notification it is sent, with the
+alert's description and its link to the status page:
 
 ```
 critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down
+  The latest checks of Closed port (target closed-port, http) have failed for 5 minutes, outside any maintenance window.
+  status page: http://localhost:8080#target-closed-port
 critical: RESOLVED PulsewatchTargetDown target=closed-port: Closed port is down
+  ...
+```
+
+A webhook always gets Alertmanager's fixed JSON. A chat or email receiver writes a message
+instead, and [examples/alertmanager/templates](examples/alertmanager/templates) (mounted next
+to the config) makes it read like this (the body of a resolved alert):
+
+```
+RESOLVED (critical): Closed port is down
+Target: Closed port (closed-port)
+From 2026-12-12 09:55 UTC to 2026-12-12 10:41 UTC
+The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.
+Status page: http://localhost:8080#target-closed-port
 ```
 
 Prometheus finds Alertmanager by its Compose name (`dns_sd_configs` under `alerting:`), so
 without the profile it has no Alertmanager and doesn't try to send, rather than failing to
 reach one (it logs "Error refreshing DNS targets" every 30 seconds then, which is harmless). To get the alerts somewhere real, replace the receivers' `webhook_configs` with
-yours. Pulsewatch's own alerts (`alerts:` in its config) don't need Alertmanager at all. To
+yours: `alertmanager.yml` shows a Slack, Discord and email receiver using the templates,
+each reading its secret from a file. For links that work from other machines, set the
+`status_page` external label in `examples/prometheus.yml` to your status page's address. Pulsewatch's own alerts (`alerts:` in its config) don't need Alertmanager at all. To
 use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job named
 `pulsewatch` (or rename it in both).
 
@@ -367,19 +394,24 @@ and that Prometheus evaluates the alert rules; then it adds the `alerts` profile
 for the closed port target's PulsewatchTargetDown (the real rule, 5 minutes) to reach
 Alertmanager and the `critical` webhook. A separate job runs `promtool check config` and the
 rules' unit tests with a checksum-pinned promtool, and checks the Alertmanager config with
-`amtool` from the matching release: every alert routed by severity, and the inhibitions
-tested on a running Alertmanager. Locally:
+`amtool` from the matching release (also with the example chat/email receiver uncommented):
+the message templates rendered for sample firing and resolved notifications
+(`examples/alertmanager/testdata`) and compared with the exact text, `webhook-log.py`'s
+output for the same, every alert routed by severity, and the inhibitions tested on a running
+Alertmanager. Locally:
 
 ```bash
 promtool test rules examples/prometheus/rules.test.yml
 amtool check-config examples/alertmanager/alertmanager.yml
-bash .github/scripts/alertmanager-test.sh <directory with alertmanager and amtool>
+bash .github/scripts/alertmanager-test.sh <directory with alertmanager and amtool>   # PYTHON=python on Windows
 ```
 
 A Go test keeps the rules (like the dashboard) to the metrics and labels `/metrics` writes,
 and checks every alert has a unit test in which it fires. Another keeps the Alertmanager
 config to the rules (its matchers select existing alerts and severities, critical and warning
-reach different receivers, `equal` and `group_by` name labels the alerts have) and to Compose. The workflow itself is checked by
+reach different receivers, `equal` and `group_by` name labels the alerts have, exactly which
+alert silences which) and to Compose, and the templates to the rules (every annotation they
+show is on every rule, every rule links to the status page). The workflow itself is checked by
 [workflow-guard](https://github.com/Gallileee/workflow-guard).
 
 ## Limits
@@ -413,14 +445,11 @@ reach different receivers, `equal` and `group_by` name labels the alerts have) a
   check, so a target checked hourly that fails once is "down" for the hour (Pulsewatch's own
   alerts wait for `failures_to_open` failed checks instead). The maintenance gauge is also
   as of the latest check, so a window that starts between two checks counts from the first
-<<<<<<< HEAD
-  check in it.
-- The Compose Alertmanager is a single instance whose receivers only print to a log; a real
-  setup needs your own receivers (and secrets, kept out of the repo).
-=======
   check in it. The stalled-checks alert covers a target once it has been checked: one that
   never finishes its first check after a start or reload has no last check to compare.
->>>>>>> origin/main
+- The Compose Alertmanager is a single instance whose receivers only print to a log; a real
+  setup needs your own receivers (and secrets, kept out of the repo). The status page link
+  in the alerts is one URL for the whole Prometheus (`external_labels` in its config).
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 

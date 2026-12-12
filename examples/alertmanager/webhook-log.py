@@ -1,11 +1,14 @@
-"""A webhook receiver for the Compose Alertmanager: prints one line per alert it is sent.
+"""A webhook receiver for the Compose Alertmanager: prints each alert it is sent.
 
     docker compose --profile alerts up
     docker compose logs -f webhook-log
 
-Lines look like
+Each alert looks like
     critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down
-(the receiver, the alert's status, its name and target, and its summary). Python's standard
+      The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, ...
+      status page: http://localhost:8080#target-closed-port
+(the receiver, the alert's status, its name and target, and its summary; then its
+description and its status_page annotation, each left out when empty). Python's standard
 library only; it listens on port 8080 inside the Compose network and isn't published.
 """
 
@@ -16,14 +19,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 def lines(payload):
-    """One line per alert of an Alertmanager webhook payload (version 4)."""
+    """The lines for the alerts of an Alertmanager webhook payload (version 4)."""
     receiver = payload.get("receiver", "?")
     for alert in payload.get("alerts", []):
         labels = alert.get("labels", {})
+        annotations = alert.get("annotations", {})
         where = f" target={labels['target']}" if "target" in labels else ""
-        summary = alert.get("annotations", {}).get("summary", "")
         yield (f"{receiver}: {alert.get('status', '?').upper()} "
-               f"{labels.get('alertname', '?')}{where}: {summary}")
+               f"{labels.get('alertname', '?')}{where}: {annotations.get('summary', '')}")
+        if annotations.get("description"):
+            yield f"  {annotations['description']}"
+        if annotations.get("status_page"):
+            yield f"  status page: {annotations['status_page']}"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -46,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"POST Alertmanager webhooks here; they are printed to the log.\n")
 
     def log_message(self, format, *args):
-        pass  # one line per alert is enough
+        pass  # the alerts are enough
 
 
 def main():

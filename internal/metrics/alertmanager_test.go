@@ -3,6 +3,7 @@ package metrics
 import (
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ type amRoute struct {
 }
 
 type amConfig struct {
+	Templates []string `yaml:"templates"`
 	Route     *amRoute `yaml:"route"`
 	Receivers []struct {
 		Name           string `yaml:"name"`
@@ -325,6 +327,10 @@ func TestComposeAlertmanager(t *testing.T) {
 	}
 	if !slices.Contains(am.Volumes, "./examples/"+alertmanagerFile+":/etc/alertmanager/alertmanager.yml:ro") {
 		t.Errorf("alertmanager volumes %v don't mount %s", am.Volumes, alertmanagerFile)
+	}
+	// templates: paths are relative to the config, mounted as /etc/alertmanager/alertmanager.yml.
+	if !slices.Contains(am.Volumes, "./examples/"+templatesDir+":/etc/alertmanager/"+path.Base(templatesDir)+":ro") {
+		t.Errorf("alertmanager volumes %v don't mount %s next to the config", am.Volumes, templatesDir)
 	}
 	for _, name := range []string{"pulsewatch", "prometheus", "grafana"} {
 		if s, ok := compose.Services[name]; !ok || len(s.Profiles) > 0 {

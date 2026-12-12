@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Alert messages for chat and email:** `examples/alertmanager/templates/pulsewatch.tmpl`
+  (loaded by `alertmanager.yml`, mounted in Compose) gives Slack, Discord, email and other
+  receivers a title like `FIRING (critical): Closed port is down` and a body with the
+  severity, the target, since when (from when to when once resolved), the description and a
+  link to the target on the status page. `alertmanager.yml` shows such receivers commented
+  out, with their secrets in files. Every alert rule has a new `status_page` annotation,
+  built from the `status_page` external label in `examples/prometheus.yml`
+  (`http://localhost:8080` for Compose; set it to your `public_url`), and `webhook-log`
+  prints the description and the link too. CI renders the templates with `amtool` for
+  firing and resolved samples and compares the exact text; Go tests keep the templates'
+  annotations on every rule.
+- **Stalled checks silence their target's down and degraded alerts** in the example
+  Alertmanager: those are frozen at the target's last check, and PulsewatchChecksStalled
+  (critical, naming the target) is the one to act on.
 - The dashboard's *Since the last check* panel shows each target's distance to the
   PulsewatchChecksStalled limit (3 intervals, at least 2 minutes) as a percentage, red at
   100%. It used to count intervals, which turned targets checked every 10 seconds orange
