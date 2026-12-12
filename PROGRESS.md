@@ -1,5 +1,26 @@
 # Progress log
 
+## 2026-12-12: dashboard screenshot and the "Since the last check" panel
+
+Why: next step 3 below (owner: go on with the next steps). The CI screenshot cut the new
+panel off, and it showed the 10s-interval "Self" target at 2.8 intervals (orange, close to
+red) on a healthy stack: Prometheus scrapes every 30s, so a 10s target always looks 1-4
+intervals old, while the rule's 2-minute floor keeps it from firing.
+
+Done: the panel divides the age by `clamp_min(3 * interval, 120)` like the rule and shows a
+percentage (orange from 67%, red at 100%); the CI screenshot is 1440x1450 so the panel fits;
+`docs/grafana-dashboard.png` replaced by the CI artifact of this PR;
+`TestLastCheckPanelMatchesStalledRule` keeps the panel's multiple, floor, unit and red step in
+step with the rule. README, CHANGELOG.
+
+Verified: `go vet`, `gofmt -l`, `go test -count=1 ./...`; 4/4 mutants of the panel (floor,
+plain interval, unit, red step) fail the test; the CI compose job's panels all get data.
+
+Next steps:
+1. A Pulsewatch self-check endpoint (`/healthz` failing when a target is overdue).
+2. A per-target registration time, so a target that never finishes its first check is caught.
+3. A dashboard link from the alert messages (see the alert-messages entry once merged).
+
 ## 2026-12-12: Compose Prometheus on 127.0.0.1
 
 Why: next step 1 below (owner said yes). Prometheus was published as `9090:9090`, so anyone

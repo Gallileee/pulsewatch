@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The dashboard's *Since the last check* panel shows each target's distance to the
+  PulsewatchChecksStalled limit (3 intervals, at least 2 minutes) as a percentage, red at
+  100%. It used to count intervals, which turned targets checked every 10 seconds orange
+  while all was well (Prometheus scrapes every 30 seconds). The screenshot in the README is
+  new and shows the panel.
 - The Compose Prometheus listens on 127.0.0.1:9090 only, like Grafana and Alertmanager: it has
   no login, so it was open to the whole network. Use an SSH tunnel or a reverse proxy with
   authentication to reach it from elsewhere.
