@@ -51,6 +51,12 @@ Verified:
   webhook-log without link or description, broken example receiver; promtool: link without
   anchor or without the `with` guard).
 - workflow-guard (local checkout) on ci.yml and status.yml: 0 findings.
+- Local end-to-end without Docker (pulsewatch.exe with a closed port target, prometheus.exe
+  3.1.0 with the repo's rules and external label, alertmanager.exe 0.35.1 with the repo's
+  config and templates, webhook-log.py): PulsewatchTargetDown fired after 5 minutes with
+  `status_page="http://localhost:8080#target-closed-port"`; in Alertmanager the alert had
+  the annotation and no `status_page` label (labeldrop works), on receiver `critical`; and
+  webhook-log printed the alert line, the description and `status page: ...`.
 
 Not verified: Docker isn't installed here, so the Compose part (templates mount, webhook-log
 lines in the stack) is checked only by CI. No real Slack/Discord/email delivery (Discord
