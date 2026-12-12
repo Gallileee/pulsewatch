@@ -134,6 +134,15 @@ jobs:
       - run: bash .github/scripts/alertmanager-test.sh "$RUNNER_TEMP/am"
 
   # This workflow checked by workflow-guard (https://github.com/Gallileee/workflow-guard).
+  # Merge conflict markers left in any tracked text file (Markdown and YAML included).
+  conflict-markers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/no-conflict-markers.sh
+
   workflow-guard:
     runs-on: ubuntu-latest
     steps:
