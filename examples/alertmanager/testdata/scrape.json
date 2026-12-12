@@ -1,0 +1,54 @@
+{
+  "receiver": "critical",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "PulsewatchScrapeFailing",
+        "instance": "pulsewatch-a:8080",
+        "job": "pulsewatch",
+        "severity": "critical"
+      },
+      "annotations": {
+        "description": "The scrape of pulsewatch-a:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.",
+        "status_page": "",
+        "summary": "Prometheus can't scrape Pulsewatch at pulsewatch-a:8080"
+      },
+      "startsAt": "2026-12-12T08:00:00Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://prometheus:9090/graph",
+      "fingerprint": "0a1b2c3d4e5f6071"
+    },
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "PulsewatchScrapeFailing",
+        "instance": "pulsewatch-b:8080",
+        "job": "pulsewatch",
+        "severity": "critical"
+      },
+      "annotations": {
+        "description": "The scrape of pulsewatch-b:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.",
+        "status_page": "",
+        "summary": "Prometheus can't scrape Pulsewatch at pulsewatch-b:8080"
+      },
+      "startsAt": "2026-12-12T08:00:00Z",
+      "endsAt": "2026-12-12T08:20:00Z",
+      "generatorURL": "http://prometheus:9090/graph",
+      "fingerprint": "0a1b2c3d4e5f6072"
+    }
+  ],
+  "groupLabels": {
+    "alertname": "PulsewatchScrapeFailing"
+  },
+  "commonLabels": {
+    "alertname": "PulsewatchScrapeFailing",
+    "job": "pulsewatch",
+    "severity": "critical"
+  },
+  "commonAnnotations": {
+    "status_page": ""
+  },
+  "externalURL": "http://localhost:9093"
+}

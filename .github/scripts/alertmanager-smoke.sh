@@ -7,7 +7,8 @@
 #   alertmanager-smoke.sh on    after `docker compose --profile alerts up`: Prometheus found
 #                               Alertmanager, the CI config's "Closed port" target's real
 #                               PulsewatchTargetDown (for: 5m) reached it and was delivered to
-#                               the "critical" receiver, printed by webhook-log.
+#                               the "critical" receiver, printed by webhook-log with its
+#                               description and its link to the status page.
 set -euo pipefail
 
 prometheus=http://localhost:9090
@@ -55,6 +56,12 @@ on)
     "PulsewatchTargetDown for Closed port is active in Alertmanager"
   wait_for '"${compose[@]}" logs --no-log-prefix webhook-log | grep -q "^critical: FIRING PulsewatchTargetDown target=.*: Closed port is down$"' \
     "webhook-log got PulsewatchTargetDown for Closed port on the critical receiver"
+  # The alert carries the description and the link to the target on the status page
+  # (status_page annotation, from the external label in prometheus.yml).
+  wait_for '"${compose[@]}" logs --no-log-prefix webhook-log | grep -q "^  The latest checks of Closed port (target closed-port, http) have failed for 5 minutes"' \
+    "webhook-log printed the description"
+  wait_for '"${compose[@]}" logs --no-log-prefix webhook-log | grep -qx "  status page: http://localhost:8080#target-closed-port"' \
+    "webhook-log printed the status page link"
   "${compose[@]}" logs --no-log-prefix webhook-log
   sent=$(metric prometheus_notifications_sent_total)
   errors=$(metric prometheus_notifications_errors_total)

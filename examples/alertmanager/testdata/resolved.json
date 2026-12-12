@@ -1,0 +1,46 @@
+{
+  "receiver": "critical",
+  "status": "resolved",
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "PulsewatchTargetDown",
+        "instance": "pulsewatch:8080",
+        "job": "pulsewatch",
+        "name": "Closed port",
+        "severity": "critical",
+        "target": "closed-port",
+        "type": "tcp"
+      },
+      "annotations": {
+        "description": "The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.",
+        "status_page": "http://localhost:8080#target-closed-port",
+        "summary": "Closed port is down"
+      },
+      "startsAt": "2026-12-12T09:55:30Z",
+      "endsAt": "2026-12-12T10:41:00Z",
+      "generatorURL": "http://prometheus:9090/graph",
+      "fingerprint": "1f2e3d4c5b6a7980"
+    }
+  ],
+  "groupLabels": {
+    "alertname": "PulsewatchTargetDown",
+    "target": "closed-port"
+  },
+  "commonLabels": {
+    "alertname": "PulsewatchTargetDown",
+    "instance": "pulsewatch:8080",
+    "job": "pulsewatch",
+    "name": "Closed port",
+    "severity": "critical",
+    "target": "closed-port",
+    "type": "tcp"
+  },
+  "commonAnnotations": {
+    "description": "The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.",
+    "status_page": "http://localhost:8080#target-closed-port",
+    "summary": "Closed port is down"
+  },
+  "externalURL": "http://localhost:9093"
+}

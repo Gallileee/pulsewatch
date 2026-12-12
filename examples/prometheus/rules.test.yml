@@ -2,6 +2,8 @@
 # Series are written as /metrics writes them (pulsewatch_up and pulsewatch_degraded with the
 # name and type labels, the others with the target label only). Every alert is checked
 # before its "for" is over, once it fires, and after it should have stopped.
+# The groups have the status_page external label of ../prometheus.yml (promtool takes it per
+# group), except two that check the link is empty without it.
 rule_files:
   - rules.yml
 
@@ -10,6 +12,8 @@ evaluation_interval: 1m
 tests:
   # Down from 2m to 12m: fires after 5 minutes, resolves with the first good check.
   - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
     input_series:
       - series: 'pulsewatch_up{target="web",name="Web",type="http"}'
         values: "1 1 0x10 1x5"
@@ -29,6 +33,7 @@ tests:
               type: http
             exp_annotations:
               summary: "Web is down"
+              status_page: "http://localhost:8080#target-web"
               description: "The latest checks of Web (target web, http) have failed for 5 minutes, outside any maintenance window."
       - eval_time: 13m
         alertname: PulsewatchTargetDown
@@ -37,6 +42,8 @@ tests:
   # Down all along, in a maintenance window until 10m: the 5 minutes start when it ends.
   # Another target, never in maintenance, fires as usual.
   - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
     input_series:
       - series: 'pulsewatch_up{target="api",name="API",type="http"}'
         values: "0x20"
@@ -57,6 +64,7 @@ tests:
               type: tcp
             exp_annotations:
               summary: "DB is down"
+              status_page: "http://localhost:8080#target-db"
               description: "The latest checks of DB (target db, tcp) have failed for 5 minutes, outside any maintenance window."
       - eval_time: 15m
         alertname: PulsewatchTargetDown
@@ -68,6 +76,7 @@ tests:
               type: tcp
             exp_annotations:
               summary: "DB is down"
+              status_page: "http://localhost:8080#target-db"
               description: "The latest checks of DB (target db, tcp) have failed for 5 minutes, outside any maintenance window."
       - eval_time: 16m
         alertname: PulsewatchTargetDown
@@ -79,6 +88,7 @@ tests:
               type: http
             exp_annotations:
               summary: "API is down"
+              status_page: "http://localhost:8080#target-api"
               description: "The latest checks of API (target api, http) have failed for 5 minutes, outside any maintenance window."
           - exp_labels:
               severity: critical
@@ -87,11 +97,14 @@ tests:
               type: tcp
             exp_annotations:
               summary: "DB is down"
+              status_page: "http://localhost:8080#target-db"
               description: "The latest checks of DB (target db, tcp) have failed for 5 minutes, outside any maintenance window."
 
   # Degraded from the start, in maintenance from 20m: fires at 15m, stops in maintenance.
   # A degraded check also counts as up, so it isn't down.
   - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
     input_series:
       - series: 'pulsewatch_up{target="web",name="Web",type="http"}'
         values: "1x30"
@@ -113,6 +126,7 @@ tests:
               type: http
             exp_annotations:
               summary: "Web is degraded"
+              status_page: "http://localhost:8080#target-web"
               description: "The checks of Web (target web) have been degraded (slow, or a certificate about to expire) for 15 minutes."
       - eval_time: 20m
         alertname: PulsewatchTargetDegraded
@@ -128,6 +142,8 @@ tests:
   #   warning (pending until then) never fires;
   # - far expires in 30 days: nothing.
   - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
     input_series:
       - series: 'pulsewatch_up{target="cert",name="Cert",type="tls"}'
         values: "1x60"
@@ -154,6 +170,7 @@ tests:
               name: Old
             exp_annotations:
               summary: "The certificate of Old expires in 2d 23h 49m 0s"
+              status_page: "http://localhost:8080#target-old"
               description: "The TLS certificate checked by target old expires in less than 3 days (a negative time means it has expired). Renew it now."
       - eval_time: 16m
         alertname: PulsewatchCertificateExpiresSoon
@@ -170,6 +187,7 @@ tests:
               name: Cert
             exp_annotations:
               summary: "The certificate of Cert expires in 13d 23h 49m 0s"
+              status_page: "http://localhost:8080#target-cert"
               description: "The TLS certificate checked by target cert expires in less than 14 days. Renew it."
 
   # Stalled checks, interval 1 minute (limit 3 minutes). The last check of web finishes at
@@ -177,6 +195,8 @@ tests:
   # over), so it fires at 12m, and resolves with the check at 14m. It is in maintenance the
   # whole time, which doesn't silence it. ok is checked every minute and never alerts.
   - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
     input_series:
       - series: 'pulsewatch_up{target="web",name="Web",type="http"}'
         values: "1x16"
@@ -205,6 +225,7 @@ tests:
               name: Web
             exp_annotations:
               summary: "Web hasn't been checked for 9m 0s"
+              status_page: "http://localhost:8080#target-web"
               description: "The latest check of Web (target web) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
       - eval_time: 14m
         alertname: PulsewatchChecksStalled
@@ -213,6 +234,7 @@ tests:
   # A stalled target removed by a reload at 10m: /metrics stops writing its series (stale in
   # Prometheus), so the alert firing since 9m resolves instead of firing on.
   - interval: 1m
+    # No status_page external label: no link.
     input_series:
       - series: 'pulsewatch_up{target="gone",name="Gone",type="http"}'
         values: "1x9 stale"
@@ -230,6 +252,7 @@ tests:
               name: Gone
             exp_annotations:
               summary: "Gone hasn't been checked for 9m 0s"
+              status_page: ""
               description: "The latest check of Gone (target gone) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
       - eval_time: 10m
         alertname: PulsewatchChecksStalled
@@ -245,6 +268,8 @@ tests:
   # - shortened (reloaded at 4m from 5 minutes to 1 minute) is 4 minutes behind its new
   #   interval for a moment, then checked at 5m: pending only, never fires.
   - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
     input_series:
       - series: 'pulsewatch_up{target="fast",name="Fast",type="tcp"}'
         values: "1x35"
@@ -283,6 +308,7 @@ tests:
               name: Fast
             exp_annotations:
               summary: "Fast hasn't been checked for 8m 0s"
+              status_page: "http://localhost:8080#target-fast"
               description: "The latest check of Fast (target fast) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
       - eval_time: 30m
         alertname: PulsewatchChecksStalled
@@ -293,6 +319,7 @@ tests:
               name: Fast
             exp_annotations:
               summary: "Fast hasn't been checked for 27m 0s"
+              status_page: "http://localhost:8080#target-fast"
               description: "The latest check of Fast (target fast) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
       - eval_time: 31m
         alertname: PulsewatchChecksStalled
@@ -303,6 +330,7 @@ tests:
               name: Fast
             exp_annotations:
               summary: "Fast hasn't been checked for 28m 0s"
+              status_page: "http://localhost:8080#target-fast"
               description: "The latest check of Fast (target fast) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
           - exp_labels:
               severity: critical
@@ -310,11 +338,14 @@ tests:
               name: Stuck
             exp_annotations:
               summary: "Stuck hasn't been checked for 21m 0s"
+              status_page: "http://localhost:8080#target-stuck"
               description: "The latest check of Stuck (target stuck) finished more than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so no alert would say it is down. Look at Pulsewatch's log, and restart it."
 
   # Pulsewatch can't be scraped from 1m: fires at 6m. PulsewatchMissing stays quiet, since
   # the up series is there.
   - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
     input_series:
       - series: 'up{job="pulsewatch",instance="pulsewatch:8080"}'
         values: "1 0x10"
@@ -331,6 +362,7 @@ tests:
               instance: pulsewatch:8080
             exp_annotations:
               summary: "Prometheus can't scrape Pulsewatch at pulsewatch:8080"
+              status_page: "http://localhost:8080"
               description: "The scrape of pulsewatch:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched."
       - eval_time: 10m
         alertname: PulsewatchMissing
@@ -338,6 +370,7 @@ tests:
 
   # Only another job is scraped: PulsewatchMissing fires after 5 minutes.
   - interval: 1m
+    # No status_page external label: no link.
     input_series:
       - series: 'up{job="node",instance="node:9100"}'
         values: "1x10"
@@ -353,6 +386,7 @@ tests:
               job: pulsewatch
             exp_annotations:
               summary: "Prometheus has no Pulsewatch scrape job"
+              status_page: ""
               description: 'There has been no up{job="pulsewatch"} series for 5 minutes: the scrape job was removed or renamed, so nothing watches the targets.'
       - eval_time: 5m
         alertname: PulsewatchScrapeFailing

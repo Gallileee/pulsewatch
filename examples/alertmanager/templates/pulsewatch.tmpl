@@ -1,0 +1,44 @@
+{{/*
+  Messages for the alerts of ../../prometheus/rules.yml, for receivers that format their own
+  text (Slack, Discord, email, ...; a webhook always sends Alertmanager's fixed JSON).
+  alertmanager.yml loads this file (templates:) and shows, commented out, how a receiver
+  uses it:
+    pulsewatch.title  one line: the state, the severity and the summary, e.g.
+                      "FIRING (critical): Closed port is down"
+    pulsewatch.body   each alert of the notification: state, severity, summary, the target,
+                      since when (or from when to when, once resolved), the description and
+                      the link to the status page (the status_page annotation)
+  Times are in UTC. Test them with .github/scripts/alertmanager-test.sh, which renders both
+  for a firing and a resolved notification with amtool and compares the exact text.
+*/}}
+
+{{ define "pulsewatch.state" }}{{ if eq . "firing" }}FIRING{{ else }}RESOLVED{{ end }}{{ end }}
+
+{{ define "pulsewatch.time" }}{{ .UTC.Format "2006-01-02 15:04 UTC" }}{{ end }}
+
+{{/* Notifications are grouped by alert and target, so all alerts of one share their
+     severity, and usually their summary. */}}
+{{ define "pulsewatch.title" -}}
+{{ template "pulsewatch.state" .Status }} ({{ .CommonLabels.severity }}): {{ with .CommonAnnotations.summary }}{{ . }}{{ else }}{{ .CommonLabels.alertname }}, {{ len .Alerts }} alerts{{ end }}
+{{- end }}
+
+{{ define "pulsewatch.body" -}}
+{{ range $i, $a := .Alerts -}}
+{{ if $i }}
+
+{{ end -}}
+{{ template "pulsewatch.state" $a.Status }} ({{ $a.Labels.severity }}): {{ $a.Annotations.summary }}
+{{- with $a.Labels.target }}
+Target: {{ or $a.Labels.name . }} ({{ . }})
+{{- end }}
+{{ if eq $a.Status "firing" -}}
+Since {{ template "pulsewatch.time" $a.StartsAt }}
+{{- else -}}
+From {{ template "pulsewatch.time" $a.StartsAt }} to {{ template "pulsewatch.time" $a.EndsAt }}
+{{- end }}
+{{ $a.Annotations.description }}
+{{- with $a.Annotations.status_page }}
+Status page: {{ . }}
+{{- end }}
+{{- end }}
+{{- end }}

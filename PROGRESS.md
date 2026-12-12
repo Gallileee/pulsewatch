@@ -1,5 +1,69 @@
 # Progress log
 
+## 2026-12-12: alert messages (templates, status page link); stalled silences down/degraded
+
+Why: next steps 1 and 2 below. Chat and email receivers write their own message (only a
+webhook gets the fixed JSON), and the alerts had no link to the status page. The owner (via
+the lead) decided PulsewatchChecksStalled should silence its target's down and degraded
+alerts. Plan: the follow-up section of docs/plans/2026-12-12-alertmanager.md.
+
+Done:
+- `examples/alertmanager/templates/pulsewatch.tmpl` (`templates:` in alertmanager.yml,
+  mounted at /etc/alertmanager/templates in Compose): `pulsewatch.title`
+  (`FIRING (critical): Closed port is down`) and `pulsewatch.body` (per alert: state,
+  severity, summary, `Target: <name> (<id>)`, `Since ...` or `From ... to ...` in UTC,
+  description, `Status page: <link>`; alerts separated by a blank line). alertmanager.yml
+  shows a commented-out `chat` receiver with Slack, Discord and email using them, secrets in
+  `*_file` paths.
+- The link: `status_page` external label in examples/prometheus.yml
+  (`http://localhost:8080`, the Compose page; documented as the place for `public_url`), a
+  new `status_page` annotation on all 7 rules (`<page>#target-<id>` for target alerts,
+  matching the page's `id="target-<id>"`, the page for the 2 scrape alerts, empty without
+  the label), and `alert_relabel_configs` dropping the label from the alerts so a changed
+  URL doesn't create new alerts. rules.test.yml sets the label per group (promtool 3.1.0 has
+  no file-level `external_labels`) and two groups check the link is empty without it.
+- webhook-log.py prints the description and `status page: <link>` under each alert line;
+  the CI compose smoke waits for both for the real Closed port alert.
+- Inhibit rule: PulsewatchChecksStalled silences PulsewatchTarget(Down|Degraded), `equal:
+  [target]`, with the reason in a comment.
+- Tests: alertmanager-test.sh renders title and body with `amtool template render` for
+  firing, resolved and a two-alert scrape sample (examples/alertmanager/testdata) and
+  compares exact text, checks webhook-log.py's exact output for the same, check-configs the
+  example receiver uncommented, and adds stalled targets (12 alerts on 6 targets: 6
+  inhibited, 6 active). Go: `templates_test.go` (4 tests: template annotations on every
+  rule and labels on some alert; used templates defined; every rule's link form, external
+  label is a URL, dropped from alerts, promtool tests use it; exact inhibition pairs) and the
+  templates mount in `TestComposeAlertmanager`.
+- Also fixed: README on main had unresolved merge conflict markers in Limits (both sides
+  kept).
+- README, CHANGELOG (Unreleased), plan.
+
+Verified:
+- `go vet ./...`, `gofmt -l .` clean; `go test -count=1 ./...` all 11 packages pass, 160
+  top-level tests (Windows, Go 1.27.4).
+- promtool 3.1.0: `check config examples/prometheus.yml`, `check rules`, `test rules` pass.
+  amtool 0.35.1 (zips sha256-checked against the releases' sha256sums.txt): `check-config`
+  passes; `alertmanager-test.sh` passes locally (`PYTHON=python`).
+- Mutation check: 23/23 killed (Go: stalled rule removed / only Down, unknown annotation or
+  label in the template, link dropped from the template, undefined template in the example,
+  templates glob, rule link without anchor, labeldrop, external label changed, Compose
+  mount; script: stalled rule removed / only Down / wrong `equal`, 4 template text changes,
+  webhook-log without link or description, broken example receiver; promtool: link without
+  anchor or without the `with` guard).
+- workflow-guard (local checkout) on ci.yml and status.yml: 0 findings.
+
+Not verified: Docker isn't installed here, so the Compose part (templates mount, webhook-log
+lines in the stack) is checked only by CI. No real Slack/Discord/email delivery (Discord
+stays deferred); the receiver example is only checked by `amtool check-config`.
+
+Next steps:
+1. Refresh docs/grafana-dashboard.png so it shows the *Since the last check* panel (in
+   progress in a parallel change).
+2. A runbook link per alert (a `runbook_url` annotation to a docs/alerts.md section saying
+   what to check), shown by the template under the status page link.
+3. Release the Unreleased section as v0.9.0 (Alertmanager in Compose, stalled-checks alert,
+   messages), once the owner says so.
+
 ## 2026-12-12: Compose Prometheus on 127.0.0.1
 
 Why: next step 1 below (owner said yes). Prometheus was published as `9090:9090`, so anyone

@@ -59,6 +59,8 @@ services:
       - "127.0.0.1:9093:9093"
     volumes:
       - ./examples/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # Message templates for chat and email receivers (templates: in alertmanager.yml).
+      - ./examples/alertmanager/templates:/etc/alertmanager/templates:ro
       - alertmanager-data:/alertmanager # silences and notification log survive a restart
     depends_on:
       - webhook-log

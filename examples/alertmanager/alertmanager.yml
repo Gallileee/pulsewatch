@@ -3,8 +3,13 @@
 # It needs no secrets: both receivers are webhooks to the webhook-log service, which prints
 # each notification to its log (docker compose logs -f webhook-log). To get the alerts in
 # your chat or inbox, replace a receiver's webhook_configs with slack_configs, email_configs,
-# discord_configs, ... (https://prometheus.io/docs/alerting/latest/configuration/).
+# discord_configs, ... (https://prometheus.io/docs/alerting/latest/configuration/), using
+# the messages of templates/pulsewatch.tmpl as shown under receivers.
 # Check it with: amtool check-config examples/alertmanager/alertmanager.yml
+
+# Relative to this file; Compose mounts examples/alertmanager/templates next to it.
+templates:
+  - templates/*.tmpl
 
 route:
   receiver: default
@@ -14,7 +19,8 @@ route:
   group_interval: 5m
   repeat_interval: 12h
   routes:
-    # Critical: a target down, a certificate about to expire, Pulsewatch not scraped.
+    # Critical: a target down or no longer checked, a certificate about to expire, Pulsewatch
+    # not scraped.
     - receiver: critical
       matchers: ['severity="critical"']
       group_wait: 10s
@@ -29,6 +35,34 @@ receivers:
     webhook_configs:
       - url: http://webhook-log:8080/default
         send_resolved: true
+  # A webhook always sends Alertmanager's fixed JSON. Chat and email receivers write a message,
+  # and templates/pulsewatch.tmpl makes it say what happened, how bad it is, which target,
+  # since when, and link to the status page. For example, a receiver to put in place of one
+  # above (or to route some alerts to), each secret read from a file you mount into the
+  # container, never written here; .github/scripts/alertmanager-test.sh checks it uncommented:
+  # - name: chat
+  #   slack_configs:
+  #     - api_url_file: /etc/alertmanager/secrets/slack-webhook-url
+  #       channel: "#alerts"
+  #       send_resolved: true
+  #       title: '{{ template "pulsewatch.title" . }}'
+  #       text: '{{ template "pulsewatch.body" . }}'
+  #   discord_configs:
+  #     - webhook_url_file: /etc/alertmanager/secrets/discord-webhook-url
+  #       send_resolved: true
+  #       title: '{{ template "pulsewatch.title" . }}'
+  #       message: '{{ template "pulsewatch.body" . }}'
+  #   email_configs:
+  #     - to: oncall@example.com
+  #       from: alertmanager@example.com
+  #       smarthost: smtp.example.com:587
+  #       auth_username: alertmanager@example.com
+  #       auth_password_file: /etc/alertmanager/secrets/smtp-password
+  #       send_resolved: true
+  #       headers:
+  #         Subject: '{{ template "pulsewatch.title" . }}'
+  #       text: '{{ template "pulsewatch.body" . }}'
+  #       html: ""
 
 # An inhibited alert still shows in Alertmanager, but sends no notification while the other
 # one fires for the same target.
@@ -45,4 +79,10 @@ inhibit_rules:
     equal: [target]
   - source_matchers: ['alertname="PulsewatchTargetDown"']
     target_matchers: ['alertname="PulsewatchTargetDegraded"']
+    equal: [target]
+  # A target whose checks have stopped keeps its last state: its down or degraded alert is as
+  # old as its last check and says nothing new, while PulsewatchChecksStalled (critical, names
+  # the target) is what to act on (restart Pulsewatch). So the stalled alert silences them.
+  - source_matchers: ['alertname="PulsewatchChecksStalled"']
+    target_matchers: ['alertname=~"PulsewatchTarget(Down|Degraded)"']
     equal: [target]

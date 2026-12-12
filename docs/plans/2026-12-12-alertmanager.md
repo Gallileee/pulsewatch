@@ -36,3 +36,35 @@ the rules routable without a chat service secret (Discord is deferred).
 
 Out of scope: Discord/Slack/email receivers (the owner's choice, needs secrets), Alertmanager
 clustering, Grafana alerting.
+
+## Follow-up (same day): message templates, stalled checks silence down/degraded
+
+Why: chat and email receivers write their own message, and Alertmanager's defaults show
+label dumps; the owner (via the lead) also decided the open question from the first part.
+
+1. `examples/alertmanager/templates/pulsewatch.tmpl`, loaded by `templates:` and mounted next
+   to the config in Compose: `pulsewatch.title` (state, severity, summary) and
+   `pulsewatch.body` (per alert: state, severity, summary, target name and ID, since when or
+   from when to when, description, status page link). `alertmanager.yml` shows, commented
+   out, a Slack, Discord and email receiver using them, secrets read from files; the
+   webhooks stay as they are (their JSON is fixed).
+2. The link needs no secret and works in Compose: every rule gets a `status_page` annotation
+   built from the `status_page` external label of `examples/prometheus.yml`
+   (`http://localhost:8080`, the Compose status page; `#target-<id>` for a target's alert,
+   matching the page's `id="target-<id>"`; empty without the label). `alert_relabel_configs`
+   drops the external label from the alerts, so changing the URL doesn't make every alert a
+   new one. promtool tests check the links (and that they are empty without the label).
+3. `webhook-log.py` also prints the description and the link; the CI Compose smoke waits for
+   both lines of the real PulsewatchTargetDown.
+4. Tests: `alertmanager-test.sh` renders title and body with `amtool template render` for a
+   firing, a resolved and a two-alert notification and compares the exact text, checks
+   `webhook-log.py`'s exact output for the same, and check-configs the receiver example
+   uncommented. Go: every annotation a template shows is on every rule, every label it shows
+   is on some alert, used templates are defined, every rule's link has the expected form, the
+   external label is a URL and dropped from alerts, Compose mounts the templates.
+5. Owner's decision: PulsewatchChecksStalled inhibits PulsewatchTargetDown and
+   PulsewatchTargetDegraded with `equal: [target]` (their state is frozen at the last check;
+   the stalled alert, critical and naming the target, is the actionable one). A Go test pins
+   exactly which alert silences which; `alertmanager-test.sh` adds a stalled target with down
+   and degraded alerts and one with a degraded alert only (12 alerts on 6 targets: 6
+   inhibited, 6 active).

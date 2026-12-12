@@ -1,6 +1,12 @@
 global:
   scrape_interval: 30s
   evaluation_interval: 30s
+  # The address of the status page, for the link in each alert: the rules turn it into the
+  # status_page annotation ({{ $externalLabels.status_page }}, plus #target-<id> for a
+  # target's alert). http://localhost:8080 is the Compose status page as seen from this
+  # machine; put Pulsewatch's public_url here when it has one. Leave it out for no link.
+  external_labels:
+    status_page: http://localhost:8080
 
 # Alerting rules for Pulsewatch's metrics (target down outside maintenance, degraded,
 # certificate expiring, Pulsewatch not scraped), with promtool unit tests next to them.
@@ -15,6 +21,11 @@ rule_files:
 # answers an unknown name with an error, also as "alertmanager."); that's harmless. With your
 # own Alertmanager, use static_configs with its address.
 alerting:
+  # External labels go out with every alert too; the link is already an annotation, and as a
+  # label a changed URL would make every firing alert a new one in Alertmanager.
+  alert_relabel_configs:
+    - action: labeldrop
+      regex: status_page
   alertmanagers:
     - dns_sd_configs:
         - names: [alertmanager]
