@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Alertmanager in Compose (optional):** `docker compose --profile alerts up` also starts
+  Alertmanager on http://localhost:9093 (127.0.0.1 only) with
+  `examples/alertmanager/alertmanager.yml`, and `webhook-log`, which prints every notification
+  (`docker compose logs -f webhook-log`). The Prometheus rules' alerts are grouped by alert and
+  target; critical ones go to a `critical` receiver, warnings to `default`; a certificate alert
+  silences the degraded alert of the same target. No secrets: both receivers are webhooks to
+  the logger, ready to be swapped for Slack, email or Discord. Prometheus finds Alertmanager
+  by DNS, so plain `docker compose up` works as before and sends nothing. CI checks the config
+  with a checksum-pinned `amtool`, tests routing and inhibition on a running Alertmanager, and
+  waits for the real PulsewatchTargetDown of a closed port to reach the webhook in the Compose
+  stack; a Go test keeps the config in step with the rules and Compose.
+
 ## Unreleased — Prometheus alert rules
 
 - **Prometheus alert rules** in `examples/prometheus/rules.yml`, loaded by the Compose

@@ -1,0 +1,48 @@
+# Alertmanager for the alerts of ../prometheus/rules.yml, started by
+#   docker compose --profile alerts up
+# It needs no secrets: both receivers are webhooks to the webhook-log service, which prints
+# each notification to its log (docker compose logs -f webhook-log). To get the alerts in
+# your chat or inbox, replace a receiver's webhook_configs with slack_configs, email_configs,
+# discord_configs, ... (https://prometheus.io/docs/alerting/latest/configuration/).
+# Check it with: amtool check-config examples/alertmanager/alertmanager.yml
+
+route:
+  receiver: default
+  # One notification per alert and target (the scrape alerts have no target: one per alert).
+  group_by: [alertname, target]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+    # Critical: a target down, a certificate about to expire, Pulsewatch not scraped.
+    - receiver: critical
+      matchers: ['severity="critical"']
+      group_wait: 10s
+      repeat_interval: 1h
+
+receivers:
+  - name: critical
+    webhook_configs:
+      - url: http://webhook-log:8080/critical
+        send_resolved: true
+  - name: default
+    webhook_configs:
+      - url: http://webhook-log:8080/default
+        send_resolved: true
+
+# An inhibited alert still shows in Alertmanager, but sends no notification while the other
+# one fires for the same target.
+inhibit_rules:
+  # A certificate inside the target's warn_days (14 days by default) also makes the check
+  # degraded, so the degraded alert would repeat the certificate alert.
+  - source_matchers: ['alertname=~"PulsewatchCertificateExpires(Very)?Soon"']
+    target_matchers: ['alertname="PulsewatchTargetDegraded"']
+    equal: [target]
+  # The rules don't fire these pairs together (the certificate alerts cover 3-14 and < 3 days,
+  # and a check is either down or degraded); these keep only the worse alert if you change them.
+  - source_matchers: ['alertname="PulsewatchCertificateExpiresVerySoon"']
+    target_matchers: ['alertname="PulsewatchCertificateExpiresSoon"']
+    equal: [target]
+  - source_matchers: ['alertname="PulsewatchTargetDown"']
+    target_matchers: ['alertname="PulsewatchTargetDegraded"']
+    equal: [target]

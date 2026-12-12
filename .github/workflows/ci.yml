@@ -68,7 +68,8 @@ jobs:
           docker rm -f pw
 
   # The Compose stack: Pulsewatch checks the example targets, Prometheus scrapes it, and the
-  # provisioned Grafana dashboard gets data for every panel. A screenshot is uploaded.
+  # provisioned Grafana dashboard gets data for every panel. A screenshot is uploaded. Then the
+  # alerts profile adds Alertmanager, and a real alert has to reach its webhook receiver.
   compose:
     runs-on: ubuntu-latest
     steps:
@@ -78,6 +79,9 @@ jobs:
       - run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml up -d --build --wait
       - run: bash .github/scripts/grafana-smoke.sh
       - run: bash .github/scripts/prometheus-smoke.sh
+      - run: bash .github/scripts/alertmanager-smoke.sh off
+      # Started before the screenshot, so PulsewatchTargetDown's 5 minutes run meanwhile.
+      - run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml --profile alerts up -d --wait
       - name: screenshot of the dashboard
         run: |
           npx -y playwright@1.66.0 install --with-deps chromium
@@ -89,16 +93,21 @@ jobs:
         with:
           name: grafana-dashboard
           path: grafana.png
+      - run: bash .github/scripts/alertmanager-smoke.sh on
       - if: failure()
-        run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml logs
+        run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml --profile alerts logs
 
-  # The Prometheus config and alert rules load, and the rules' unit tests pass. promtool is
-  # the release that matches the Compose image, checked against the release's sha256sums.txt.
+  # The Prometheus config and alert rules load, and the rules' unit tests pass; the
+  # Alertmanager config loads and routes and inhibits the rules' alerts as intended. promtool
+  # and Alertmanager are the releases that match the Compose images, checked against the
+  # releases' sha256sums.txt.
   rules:
     runs-on: ubuntu-latest
     env:
       PROMETHEUS_VERSION: 3.1.0
       PROMETHEUS_SHA256: 9a9d1e115d1745826b13aec3f1409780b9fcf1d4206746cb4faee46ca5add70c
+      ALERTMANAGER_VERSION: 0.35.1
+      ALERTMANAGER_SHA256: 626bb9ae4486e14044705a6d6a0394f2ad8e3bf40df918f18f15b3d3775aa069
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -113,6 +122,16 @@ jobs:
           ./promtool --version
       - run: '"$RUNNER_TEMP/promtool" check config examples/prometheus.yml'
       - run: '"$RUNNER_TEMP/promtool" test rules examples/prometheus/rules.test.yml'
+      - name: install alertmanager and amtool
+        run: |
+          mkdir "$RUNNER_TEMP/am"
+          cd "$RUNNER_TEMP/am"
+          name="alertmanager-${ALERTMANAGER_VERSION}.linux-amd64"
+          curl -fsSLO "https://github.com/prometheus/alertmanager/releases/download/v${ALERTMANAGER_VERSION}/${name}.tar.gz"
+          echo "${ALERTMANAGER_SHA256}  ${name}.tar.gz" | sha256sum -c -
+          tar -xzf "${name}.tar.gz" --strip-components=1 "${name}/alertmanager" "${name}/amtool"
+          ./amtool --version
+      - run: bash .github/scripts/alertmanager-test.sh "$RUNNER_TEMP/am"
 
   # This workflow checked by workflow-guard (https://github.com/Gallileee/workflow-guard).
   workflow-guard:

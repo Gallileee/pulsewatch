@@ -4,10 +4,20 @@ global:
 
 # Alerting rules for Pulsewatch's metrics (target down outside maintenance, degraded,
 # certificate expiring, Pulsewatch not scraped), with promtool unit tests next to them.
-# The path is relative to this file; Compose mounts examples/prometheus there too. To send the
-# alerts somewhere, add an alerting: section pointing at your Alertmanager.
+# The path is relative to this file; Compose mounts examples/prometheus there too.
 rule_files:
   - prometheus/rules.yml
+
+# Firing alerts go to the Compose Alertmanager (docker compose --profile alerts up). It is
+# looked up by DNS rather than listed as a static target: without the profile the name doesn't
+# resolve, so Prometheus has no Alertmanager and sends nothing, instead of failing to reach one
+# at every evaluation. With your own Alertmanager, use static_configs with its address.
+alerting:
+  alertmanagers:
+    - dns_sd_configs:
+        - names: [alertmanager]
+          type: A
+          port: 9093
 
 scrape_configs:
   # The rules expect this job name (up{job="pulsewatch"}).
