@@ -1,5 +1,22 @@
 # Progress log
 
+## 2026-12-12: Compose Prometheus on 127.0.0.1
+
+Why: next step 1 below (owner said yes). Prometheus was published as `9090:9090`, so anyone
+on the network could query it and see every target, without a login.
+
+Done: `127.0.0.1:9090:9090` in docker-compose.yml; `TestComposeAlertmanager` now requires
+127.0.0.1 for every published port except the status page's (it only checked the `alerts`
+profile before); README and CHANGELOG.
+
+Verified: `go vet`, `gofmt -l`, `go test -count=1 ./...` (see the PR); the test fails with
+the old `9090:9090`. The CI compose job reaches Prometheus on localhost:9090 as before.
+
+Next steps:
+1. Alertmanager template for nicer webhook/chat messages, once a real receiver is chosen.
+2. Decide whether PulsewatchChecksStalled should silence its target's down/degraded alerts.
+3. Refresh docs/grafana-dashboard.png so it shows the *Since the last check* panel.
+
 ## 2026-12-12 (Friday sprint): optional Alertmanager in Compose
 
 Why: next step 2. The Prometheus rules from 2026-12-11 went nowhere: Compose had no
