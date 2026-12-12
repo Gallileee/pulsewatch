@@ -3,6 +3,9 @@
 #   docker compose up --build
 #   status page: http://localhost:8080   Prometheus: http://localhost:9090 (alert rules: /alerts)
 #   Grafana: http://localhost:3000 (opens the Pulsewatch dashboard, no login needed to view)
+# With an Alertmanager that the rules' alerts go to, printed by a webhook receiver's log:
+#   docker compose --profile alerts up --build
+#   Alertmanager: http://localhost:9093   notifications: docker compose logs -f webhook-log
 services:
   pulsewatch:
     build: .
@@ -47,5 +50,29 @@ services:
       - prometheus
     restart: unless-stopped
 
+  # Only with --profile alerts. Prometheus finds it by its name (alerting: in prometheus.yml),
+  # so without the profile it simply has no Alertmanager to send to.
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    profiles: [alerts]
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./examples/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager # silences and notification log survive a restart
+    depends_on:
+      - webhook-log
+    restart: unless-stopped
+
+  # Prints every notification Alertmanager sends (both receivers of alertmanager.yml).
+  webhook-log:
+    image: python:3.15.3-alpine3.25
+    profiles: [alerts]
+    command: ["python", "/webhook-log.py"]
+    volumes:
+      - ./examples/alertmanager/webhook-log.py:/webhook-log.py:ro
+    restart: unless-stopped
+
 volumes:
   pulsewatch-data:
+  alertmanager-data:

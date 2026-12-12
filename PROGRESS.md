@@ -1,5 +1,92 @@
 # Progress log
 
+## 2026-12-12 (Friday sprint): optional Alertmanager in Compose
+
+Why: next step 2. The Prometheus rules from 2026-12-11 went nowhere: Compose had no
+Alertmanager, so a firing rule only showed on :9090/alerts. Plan:
+docs/plans/2026-12-12-alertmanager.md.
+
+Done:
+- `docker compose --profile alerts up` adds `alertmanager` (prom/alertmanager:v0.35.1,
+  127.0.0.1:9093, data in a volume) and `webhook-log` (python:3.15.3-alpine3.25 running
+  `examples/alertmanager/webhook-log.py`, stdlib only, not published), which prints one line
+  per alert: `critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down`.
+  Plain `docker compose up` starts the same three services as before.
+- `examples/prometheus.yml` `alerting:` finds Alertmanager with `dns_sd_configs` (A record
+  `alertmanager`, port 9093): without the profile the name doesn't resolve, so Prometheus has
+  no Alertmanager and sends nothing, instead of a static target failing at every evaluation.
+  CI showed the lookup itself fails (Docker's DNS answers an unknown name with an error, also
+  as the absolute `alertmanager.`), so Prometheus logs "Error refreshing DNS targets" every
+  30s without the profile: harmless, documented, the smoke check prints the count.
+- `examples/alertmanager/alertmanager.yml` (no secrets): grouped by `alertname` + `target`;
+  `severity="critical"` to receiver `critical` (group_wait 10s, repeat 1h), the rest to
+  `default` (30s, 12h); both webhooks to webhook-log with `send_resolved`. Inhibition: a
+  certificate alert silences PulsewatchTargetDegraded of the same target (a certificate
+  inside `warn_days` makes the check degraded too, so both fire today); VerySoon silences
+  Soon and Down silences Degraded (they don't overlap with today's rules; kept so a changed
+  rule still gives one alert per target).
+- `internal/metrics/alertmanager_test.go` (5 tests): matchers select existing alerts and
+  only use labels the alerts carry; each severity reaches one receiver and critical/warning
+  different ones (a small route walker); receivers defined and used, webhooks only;
+  `group_by`/`equal` labels on the alerts, an inhibit rule never silences itself or a more
+  severe alert, never without `equal`; Compose: profile, pinned image, 127.0.0.1, config
+  mount, webhook host in the profile, the default services without a profile, Prometheus's
+  `dns_sd_configs` name/port and no static Alertmanager.
+- `.github/scripts/alertmanager-test.sh` (CI `rules` job, Alertmanager 0.35.1 tarball checked
+  against the release's sha256sums.txt): `amtool check-config`, `amtool config routes test`
+  for every alert of rules.yml by its severity, and inhibition on a running Alertmanager fed
+  by `amtool alert add` (7 alerts on 4 targets: 3 inhibited, the others, incl. another
+  target's degraded alert, active).
+- `.github/scripts/alertmanager-smoke.sh` (CI compose job): `off` after the default stack is
+  up (Prometheus did DNS lookups, found no Alertmanager, 0 notification errors, 0 dropped); then `--profile alerts up -d --wait` before the screenshot, and `on` at the end:
+  Prometheus found Alertmanager, the real PulsewatchTargetDown (`for: 5m`, rules unchanged)
+  of "Closed port" is active in Alertmanager and webhook-log printed it on `critical`, no
+  notification errors, no scrape alerts.
+- README (commands, API and metrics, Running it, Development, Limits), CHANGELOG (new
+  "Unreleased"), plan.
+
+Verified:
+- `go vet ./...`, `gofmt -l .` clean, `go test -count=1 ./...` all 11 packages pass, 156 top-level tests after merging main (Windows,
+  Go 1.27.4).
+- Alertmanager 0.35.1 for Windows (zip sha256 checked against the release's sha256sums.txt):
+  `amtool check-config` passes; `alertmanager-test.sh` passes locally (all 7 alerts routed,
+  3 inhibited, 4 active); promtool 3.1.0 `check config examples/prometheus.yml` passes.
+- Local end-to-end without Docker: pulsewatch.exe (closed port target) + prometheus.exe 3.1.0
+  (the repo's rules, a static Alertmanager since Windows has no Compose DNS) +
+  alertmanager.exe with the example config (webhook URL pointed at 127.0.0.1) +
+  webhook-log.py: PulsewatchTargetDown went pending, fired after 5 minutes, Alertmanager
+  showed it on receiver `critical`, and webhook-log printed exactly
+  `critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down` (the line the
+  CI smoke greps for). A posted resolved payload printed `RESOLVED`; non-JSON got a 400.
+- Mutation check: 25/25 killed (19 against the Go tests: severity typo, renamed target alert,
+  `equal` label, undefined/merged receivers, `group_by` label, reversed inhibition, empty
+  `equal`, webhook host, unused receiver, profile missing on either service or added to
+  Prometheus, port on every interface, `latest` image, config mount, DNS name, port, static
+  Alertmanager; 6 against `alertmanager-test.sh`: each inhibit rule removed or narrowed, the
+  down rule without `equal`, the critical route matching warning, the critical route sending
+  to default).
+- workflow-guard (local checkout) on ci.yml: 0 findings.
+- CI (run 48993920788) all 6 jobs green. compose: without the profile "2 DNS lookups, 2
+  failed, no Alertmanager, 0 notification errors, 0 dropped"; with it Prometheus found
+  Alertmanager, PulsewatchTargetDown for Closed port was active there and webhook-log printed
+  `critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down` ("sent 1
+  alert notifications, 0 errors"). rules: all 7 alerts routed (PulsewatchChecksStalled from
+  #17 to `critical`), 3 inhibited, 4 active.
+
+Not verified: Docker isn't installed here, so the Compose part (profile, DNS discovery with
+and without the profile, delivery inside Compose) is checked only by CI. No real chat or
+email receiver (Discord stays deferred by the owner).
+
+Next steps:
+1. Bind Prometheus to 127.0.0.1 in Compose (next step 2 below). If the DNS error line every
+   30s without the profile bothers anyone: a longer `refresh_interval`, or an override file
+   with its own `alerting:` instead of the profile.
+2. Alertmanager template for nicer webhook/chat messages (summary + description + a link to
+   the status page via `public_url`), once a real receiver is chosen.
+3. PulsewatchChecksStalled (merged alongside, critical) is routed to `critical` and covered by
+   the Go tests and `alertmanager-test.sh` as is; decide whether a stalled target should
+   silence its own down/degraded alerts (their state is as old as its last check).
+
 ## 2026-12-12 (Friday sprint): alert when a target's checks stop
 
 Why: next step 3. If a target's checks stopped while Pulsewatch kept running (a stuck
@@ -558,9 +645,10 @@ Verified locally:
 1. Deferred by the owner (2026-12-11: the `DISCORD_WEBHOOK_URL` secret isn't needed yet;
    don't ask for it): a Discord (or email) alert from the Actions run, then one real email
    through a provider to check delivery.
-2. ~~Grafana dashboard~~, ~~Prometheus alert rules~~ (done 2026-12-11). Next: an optional
-   Alertmanager in Compose (a profile, off by default) with a webhook receiver, and a CI
-   check that PulsewatchTargetDown reaches it after its 5 minutes.
-3. ~~State legend names~~ (done 2026-12-11). Next: a `pulsewatch_last_check_timestamp_seconds`
-   gauge, so a rule can catch a target whose checks stopped (today its series just stay at
-   the last value).
+2. ~~Grafana dashboard~~, ~~Prometheus alert rules~~ (done 2026-12-11), ~~optional
+   Alertmanager in Compose~~ (done 2026-12-12). Next: bind Prometheus to 127.0.0.1 in
+   Compose like Grafana and Alertmanager (today :9090 is open on every interface, without
+   authentication).
+3. ~~State legend names~~ (done 2026-12-11), ~~last-check gauge and PulsewatchChecksStalled~~
+   (done 2026-12-12). Next: see the 2026-12-12 entries' next steps (an "unwatched since start"
+   signal, Alertmanager message templates).

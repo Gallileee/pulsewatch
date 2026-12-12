@@ -15,6 +15,7 @@ $ pulsewatch -demo                      # a local demo service with outages, pag
 $ pulsewatch -config pulsewatch.yaml    # your own targets
 $ pulsewatch -once -site site           # check once, write a static page (cron, CI)
 $ docker compose up --build             # Pulsewatch + Prometheus + a Grafana dashboard
+$ docker compose --profile alerts up    # ... + Alertmanager for the Prometheus alert rules
 ```
 
 ## Why
@@ -124,6 +125,13 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     Each alert names the target and has `severity`, `summary` and `description`, ready for an
     Alertmanager. Unit tests next to it: `promtool test rules
     examples/prometheus/rules.test.yml`.
+  - **Alertmanager example:**
+    [examples/alertmanager/alertmanager.yml](examples/alertmanager/alertmanager.yml) routes
+    those alerts, one notification per alert and target: critical ones to a `critical`
+    receiver (after 10 seconds, repeated hourly), warnings to `default` (repeated every 12
+    hours). A certificate alert silences the degraded alert of the same target (a certificate
+    inside `warn_days` makes the check degraded too). Both receivers are webhooks to a small
+    logger, so it needs no secrets; swap in your Slack, email or Discord receiver.
   - **Grafana dashboard:** [examples/grafana](examples/grafana) holds a dashboard on these
     metrics and the files that provision it, used by `docker compose up` (see
     [Running it](#running-it)).
@@ -219,10 +227,28 @@ instead (a test checks it only uses metrics and labels that `/metrics` writes).
 
 Prometheus also loads the alert rules (`rule_files` in
 [examples/prometheus.yml](examples/prometheus.yml)); http://localhost:9090/alerts shows them,
-pending or firing. Compose starts no Alertmanager, so they go nowhere until you add an
-`alerting:` section for yours; Pulsewatch's own alerts (`alerts:` in its config) don't need
-one. To use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job
-named `pulsewatch` (or rename it in both).
+pending or firing. To route them, add the `alerts` profile:
+
+```bash
+docker compose --profile alerts up --build
+docker compose logs -f webhook-log      # the notifications Alertmanager sends
+```
+
+That also starts Alertmanager on http://localhost:9093 (127.0.0.1 only) with
+[examples/alertmanager/alertmanager.yml](examples/alertmanager/alertmanager.yml), and
+`webhook-log`, a few lines of Python that print each notification it is sent:
+
+```
+critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down
+critical: RESOLVED PulsewatchTargetDown target=closed-port: Closed port is down
+```
+
+Prometheus finds Alertmanager by its Compose name (`dns_sd_configs` under `alerting:`), so
+without the profile it has no Alertmanager and doesn't try to send, rather than failing to
+reach one (it logs "Error refreshing DNS targets" every 30 seconds then, which is harmless). To get the alerts somewhere real, replace the receivers' `webhook_configs` with
+yours. Pulsewatch's own alerts (`alerts:` in its config) don't need Alertmanager at all. To
+use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job named
+`pulsewatch` (or rename it in both).
 
 ![The Grafana dashboard after five minutes of checks (from the CI run: one target is down on purpose)](docs/grafana-dashboard.png)
 
@@ -337,15 +363,23 @@ gofmt -l .             # lists files that need formatting
 CI runs those on Linux (with `-race`) and Windows. It also builds the Docker image and runs a
 smoke test of the demo inside it, and starts the Compose stack to check that every query of
 the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard)
-and that Prometheus evaluates the alert rules. A separate job runs `promtool check config`
-and the rules' unit tests with a checksum-pinned promtool; locally:
+and that Prometheus evaluates the alert rules; then it adds the `alerts` profile and waits
+for the closed port target's PulsewatchTargetDown (the real rule, 5 minutes) to reach
+Alertmanager and the `critical` webhook. A separate job runs `promtool check config` and the
+rules' unit tests with a checksum-pinned promtool, and checks the Alertmanager config with
+`amtool` from the matching release: every alert routed by severity, and the inhibitions
+tested on a running Alertmanager. Locally:
 
 ```bash
 promtool test rules examples/prometheus/rules.test.yml
+amtool check-config examples/alertmanager/alertmanager.yml
+bash .github/scripts/alertmanager-test.sh <directory with alertmanager and amtool>
 ```
 
 A Go test keeps the rules (like the dashboard) to the metrics and labels `/metrics` writes,
-and checks every alert has a unit test in which it fires. The workflow itself is checked by
+and checks every alert has a unit test in which it fires. Another keeps the Alertmanager
+config to the rules (its matchers select existing alerts and severities, critical and warning
+reach different receivers, `equal` and `group_by` name labels the alerts have) and to Compose. The workflow itself is checked by
 [workflow-guard](https://github.com/Gallileee/workflow-guard).
 
 ## Limits
@@ -379,8 +413,14 @@ and checks every alert has a unit test in which it fires. The workflow itself is
   check, so a target checked hourly that fails once is "down" for the hour (Pulsewatch's own
   alerts wait for `failures_to_open` failed checks instead). The maintenance gauge is also
   as of the latest check, so a window that starts between two checks counts from the first
+<<<<<<< HEAD
+  check in it.
+- The Compose Alertmanager is a single instance whose receivers only print to a log; a real
+  setup needs your own receivers (and secrets, kept out of the repo).
+=======
   check in it. The stalled-checks alert covers a target once it has been checked: one that
   never finishes its first check after a start or reload has no last check to compare.
+>>>>>>> origin/main
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 
