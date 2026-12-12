@@ -1,5 +1,19 @@
 # Progress log
 
+## 2026-12-12: CI fails on merge conflict markers
+
+Why: merging main into the Alertmanager branch (#18) left `<<<<<<<`/`=======`/`>>>>>>>` in
+README.md; tests, promtool, amtool and workflow-guard all passed, and it stayed on main until
+#21. Owner: add the check.
+
+Done: `.github/scripts/no-conflict-markers.sh` (`git grep` over tracked text files for the
+four marker lines) and a `conflict-markers` CI job running it.
+
+Verified: passes on main; fails (exit 1, naming file and line) with a conflict block added to
+README.md, and with a lone `=======` line.
+
+Next steps: unchanged (see the entries below).
+
 ## 2026-12-12: alert messages (templates, status page link); stalled silences down/degraded
 
 Why: next steps 1 and 2 of the "Compose Prometheus on 127.0.0.1" entry below. Chat and email receivers write their own message (only a
