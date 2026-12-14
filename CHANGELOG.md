@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`/healthz` fails when checks stop:** it answers `503` with a line per target whose latest
+  check finished longer ago than the PulsewatchChecksStalled limit (3 intervals, at least
+  2 minutes), or that has had no first check that long since Pulsewatch started (or
+  reloaded) watching it, which the alert can't see. Without Prometheus, an outside uptime
+  check on `/healthz` now notices a Pulsewatch that runs but no longer checks. A Go test
+  keeps the limit equal to the rule's.
 - **Alert messages for chat and email:** `examples/alertmanager/templates/pulsewatch.tmpl`
   (loaded by `alertmanager.yml`, mounted in Compose) gives Slack, Discord, email and other
   receivers a title like `FIRING (critical): Closed port is down` and a body with the

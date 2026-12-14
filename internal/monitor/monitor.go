@@ -71,6 +71,7 @@ func New(cfg *config.Config, checkers []check.Checker, st *store.Store, m *metri
 // Run checks every target at its interval until ctx is done. The targets start spread over
 // their interval instead of all at once.
 func (m *Monitor) Run(ctx context.Context) {
+	m.Metrics.Watching(m.Clock.Now()) // from now on, a target with no check is overdue in time
 	var wg sync.WaitGroup
 	for i, t := range m.Targets {
 		offset := time.Duration(t.Config.Interval) * time.Duration(i) / time.Duration(len(m.Targets))

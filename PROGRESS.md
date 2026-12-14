@@ -1,5 +1,43 @@
 # Progress log
 
+## 2026-12-14: /healthz fails when a target is overdue
+
+Why: next steps 1 and 2 of the 2026-12-12 dashboard entry. `/healthz` always said `ok`, so an
+outside uptime check couldn't tell a Pulsewatch that runs but has stopped checking; and a
+target that never finishes its first check after a start or reload had no series, so even
+PulsewatchChecksStalled missed it. Plan: docs/plans/2026-12-14-healthz-overdue.md.
+
+Done:
+- `metrics.StallLimit(interval)` = max(3 × interval, 2 min) (`StallIntervals`, `StallFloor`),
+  `Metrics.Watching(at)` (called by `Monitor.Run` with its clock, so a reload restarts the
+  wait for targets still unchecked) and `Metrics.Overdue(now)`: targets, in config order,
+  whose latest check finished more than the limit ago, or with no check and watched longer
+  than it. Before any `Watching` an unchecked target isn't judged.
+- `/healthz`: `200 ok`, or `503` with `overdue: <name> (<id>): latest check 9m ago, limit 3m`
+  (or `no check in ... since Pulsewatch started watching it`) per target; `no-store`.
+- Tests: `overdue_test.go` (limit edge, 2-minute floor, unchecked + reload, and
+  `TestStallLimitMatchesTheRule` comparing the constants with the rule's expression),
+  `TestRunMarksTheTargetsWatched` (a stuck checker), `healthz_test.go` (200 at the limit,
+  503 bodies, HEAD). The web fixture's check now happens at `now` instead of year 1.
+- README (endpoints, Limits), CHANGELOG (Unreleased), plan.
+
+Verified: `go vet ./...`, `gofmt -l .` clean; `go test -count=1 ./...` all 11 packages pass
+(Windows, Go 1.27.4). Mutation check 10/10 killed (`>` to `>=`, floor, multiple, checked
+target using the watch time, unchecked never judged, Watching not storing, Run not calling
+it, 503 to 200, the two messages swapped, no-store dropped). Real binary with a Self target
+and a closed port: `/healthz` 200 `ok` with `Cache-Control: no-store` at start and after 13 s
+(the closed port is down but checked, so it doesn't fail health).
+
+Not verified: a real stall in the running binary (timeouts are shorter than the interval, so
+it needs a bug or a wedged process; covered by the unit tests with a stuck checker).
+
+Next steps:
+1. A runbook link per alert (`runbook_url` to a docs/alerts.md section), shown by the
+   template under the status page link.
+2. Start the web server before the first checks: in the smoke run, a Self target on
+   `/healthz` failed its very first check because the monitor started before the listener.
+3. Release the Unreleased section as v0.9.0, once the owner says so.
+
 ## 2026-12-12: CI fails on merge conflict markers
 
 Why: merging main into the Alertmanager branch (#18) left `<<<<<<<`/`=======`/`>>>>>>>` in
