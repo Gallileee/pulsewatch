@@ -60,7 +60,7 @@ func setup(t *testing.T, checkers ...check.Checker) (*Monitor, *alerts, *clock.F
 	for i := range checkers {
 		id := string(rune('a' + i))
 		cfg.Targets = append(cfg.Targets, config.Target{ID: id, Name: "Target " + id, Interval: config.Duration(time.Minute)})
-		described = append(described, metrics.Target{ID: id})
+		described = append(described, metrics.Target{ID: id, Interval: time.Minute})
 	}
 	sent := &alerts{}
 	return New(cfg, checkers, store.New(), metrics.New("test", described), sent, clk, nil), sent, clk
@@ -273,5 +273,40 @@ func TestTheNextRunContinuesTheStreak(t *testing.T) {
 	sent := run()
 	if len(sent.sent) != 1 || sent.sent[0].Kind != notify.KindDown || !sent.sent[0].Incident.Started.Equal(t0) {
 		t.Errorf("alerts %+v", sent.sent)
+	}
+}
+
+// stuck never finishes a check until the monitor stops.
+type stuck struct{}
+
+func (stuck) Check(ctx context.Context) check.Result {
+	<-ctx.Done()
+	return check.Result{}
+}
+
+// Run tells the metrics when it started watching, so a target whose first check never
+// finishes is overdue once its stall limit (3 minutes here) has passed.
+func TestRunMarksTheTargetsWatched(t *testing.T) {
+	clk := clock.NewFake(t0)
+	a := &scripted{clk: clk, statuses: []check.Status{check.Up}}
+	mon, _, _ := setup(t, a, stuck{})
+	mon.Clock = clk
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		mon.Run(ctx)
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	if !clk.BlockUntil(2, time.Second) {
+		t.Fatal("the loops didn't start")
+	}
+	limit := t0.Add(3 * time.Minute)
+	if late := mon.Metrics.Overdue(limit); len(late) != 0 {
+		t.Errorf("at the limit: %+v", late)
+	}
+	late := mon.Metrics.Overdue(limit.Add(time.Millisecond / 2))
+	if len(late) != 1 || late[0].ID != "b" || late[0].Checked || !late[0].Since.Equal(t0) {
+		t.Errorf("overdue %+v, want only b, unchecked since %v", late, t0)
 	}
 }

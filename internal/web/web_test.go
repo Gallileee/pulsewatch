@@ -48,7 +48,7 @@ func fixture() *store.Store {
 func newServer(st *store.Store) (*Server, *monitor.Broker) {
 	broker := monitor.NewBroker()
 	m := metrics.New("test", []metrics.Target{{ID: "web", Name: "Website", Type: "http"}})
-	m.Observe(check.Result{TargetID: "web", Status: check.Up, Latency: time.Millisecond})
+	m.Observe(check.Result{TargetID: "web", Status: check.Up, At: now, Latency: time.Millisecond})
 	return &Server{Title: "Acme status", Targets: targets, Store: st, Metrics: m, Broker: broker, Clock: clock.NewFake(now)}, broker
 }
 

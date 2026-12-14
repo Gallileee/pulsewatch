@@ -144,7 +144,13 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   - **Grafana dashboard:** [examples/grafana](examples/grafana) holds a dashboard on these
     metrics and the files that provision it, used by `docker compose up` (see
     [Running it](#running-it)).
-  - `/healthz` answers `ok`.
+  - `/healthz` says whether Pulsewatch is still checking every target, for an outside uptime
+    check: `200 ok`, or `503` with a line per target whose latest check finished longer ago
+    than its stall limit (3 intervals, at least 2 minutes: the same limit as the
+    PulsewatchChecksStalled alert), or that has had no check that long since Pulsewatch
+    started watching it, for example
+    `overdue: Website (web): latest check 9m ago, limit 3m`. A target that is down doesn't
+    fail it: its checks still run.
   - `/badge/<id>.json` is a target's status and 7-day uptime for a
     [Shields.io endpoint badge](https://shields.io/badges/endpoint-badge). A README can show
     it, for example ![status](https://img.shields.io/endpoint?url=https%3A%2F%2Fgallileee.github.io%2Fpulsewatch%2Fbadge%2Fmarket-pulse.json):
@@ -417,7 +423,7 @@ show is on every rule, every rule links to the status page). The workflow itself
 ## Limits
 
 - One instance: there is no clustering, so the monitor can't watch itself. Run a second one
-  somewhere else, or use an outside check on `/healthz`. On GitHub Actions, a failed run
+  somewhere else, or point an outside check at `/healthz`, which fails when checks stop. On GitHub Actions, a failed run
   shows on the Actions tab, and the page's "Updated" time stops moving.
 - Uptime counts whole hours, so "24 hours" may include up to one more hour. Days are in UTC.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).
@@ -446,7 +452,8 @@ show is on every rule, every rule links to the status page). The workflow itself
   alerts wait for `failures_to_open` failed checks instead). The maintenance gauge is also
   as of the latest check, so a window that starts between two checks counts from the first
   check in it. The stalled-checks alert covers a target once it has been checked: one that
-  never finishes its first check after a start or reload has no last check to compare.
+  never finishes its first check after a start or reload has no last check to compare
+  (`/healthz` does catch it).
 - The Compose Alertmanager is a single instance whose receivers only print to a log; a real
   setup needs your own receivers (and secrets, kept out of the repo). The status page link
   in the alerts is one URL for the whole Prometheus (`external_labels` in its config).

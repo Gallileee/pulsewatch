@@ -77,10 +77,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /badge/{file}", s.badge)
 	mux.HandleFunc("GET /maintenance.ics", s.calendar)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok\n"))
-	})
+	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	return securityHeaders(mux)
 }
@@ -182,6 +179,27 @@ func (s *Server) calendar(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	title, targets, windows := s.shown()
 	_, _ = w.Write(Calendar(title, windows, targets, s.Clock.Now()))
+}
+
+// healthz answers 200 "ok" while every target is being checked, and 503 with a line per
+// target whose checks have stopped (the PulsewatchChecksStalled condition, plus targets with
+// no first check), so an outside uptime check can watch Pulsewatch itself.
+func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	late := s.Metrics.Overdue(s.Clock.Now())
+	if len(late) == 0 {
+		_, _ = w.Write([]byte("ok\n"))
+		return
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
+	for _, o := range late {
+		what := "latest check " + notify.Duration(o.Age) + " ago"
+		if !o.Checked {
+			what = "no check in " + notify.Duration(o.Age) + " since Pulsewatch started watching it"
+		}
+		_, _ = fmt.Fprintf(w, "overdue: %s (%s): %s, limit %s\n", o.Name, o.ID, what, notify.Duration(o.Limit))
+	}
 }
 
 func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {

@@ -34,7 +34,9 @@ type series struct {
 	open        float64
 	maintenance float64
 	certExpiry  float64
-	lastCheck   float64 // when the latest check finished, Unix seconds
+	lastCheck   float64   // when the latest check finished, Unix seconds
+	finished    time.Time // the same, for Overdue
+	watched     time.Time // when the running monitor started watching the target
 }
 
 // Metrics holds the counters of every target.
@@ -89,10 +91,68 @@ func (m *Metrics) Observe(r check.Result) {
 	}
 	s.sum += seconds
 	s.count++
-	s.lastCheck = float64(r.At.Add(r.Latency).UnixMilli()) / 1000
+	s.finished = r.At.Add(r.Latency)
+	s.lastCheck = float64(s.finished.UnixMilli()) / 1000
 	if r.CertExpiry != nil {
 		s.certExpiry = float64(r.CertExpiry.Unix())
 	}
+}
+
+// StallIntervals and StallFloor make a target's stall limit, as in the PulsewatchChecksStalled
+// alert rule: a check is overdue when the latest one finished more than
+// max(StallIntervals × interval, StallFloor) ago.
+const (
+	StallIntervals = 3
+	StallFloor     = 2 * time.Minute
+)
+
+// StallLimit is how long a target with this check interval may go without a finished check.
+func StallLimit(interval time.Duration) time.Duration {
+	return max(StallIntervals*interval, StallFloor)
+}
+
+// Overdue is a target whose checks have stopped.
+type Overdue struct {
+	ID, Name string
+	// Checked says whether Since is its latest check's end; if not, it has had no check since
+	// the monitor started watching it at Since.
+	Checked bool
+	Since   time.Time
+	Age     time.Duration // now - Since
+	Limit   time.Duration
+}
+
+// Watching records that the monitor starts checking every target now (at a start or after a
+// reload), so a target that never gets a first check is overdue too.
+func (m *Metrics) Watching(at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.targets {
+		s.watched = at
+	}
+}
+
+// Overdue lists, in config order, the targets whose latest check finished more than their
+// stall limit before now, and those with no check that have been watched longer than it.
+// Before Watching is called (no monitor running), an unchecked target isn't judged.
+func (m *Metrics) Overdue(now time.Time) []Overdue {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var late []Overdue
+	for _, id := range m.order {
+		s := m.targets[id]
+		since, checked := s.watched, s.count > 0
+		if checked {
+			since = s.finished
+		} else if since.IsZero() {
+			continue
+		}
+		limit := StallLimit(s.target.Interval)
+		if age := now.Sub(since); age > limit {
+			late = append(late, Overdue{ID: id, Name: s.target.Name, Checked: checked, Since: since, Age: age, Limit: limit})
+		}
+	}
+	return late
 }
 
 // SetMaintenance records whether the target is in a maintenance window.
