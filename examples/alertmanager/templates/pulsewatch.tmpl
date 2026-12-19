@@ -6,8 +6,9 @@
     pulsewatch.title  one line: the state, the severity and the summary, e.g.
                       "FIRING (critical): Closed port is down"
     pulsewatch.body   each alert of the notification: state, severity, summary, the target,
-                      since when (or from when to when, once resolved), the description and
-                      the link to the status page (the status_page annotation)
+                      since when (or from when to when, once resolved), the description, the
+                      link to the status page (the status_page annotation) and the link to
+                      the alert's section of docs/alerts.md (runbook_url)
   Times are in UTC. Test them with .github/scripts/alertmanager-test.sh, which renders both
   for a firing and a resolved notification with amtool and compares the exact text.
 */}}
@@ -39,6 +40,9 @@ From {{ template "pulsewatch.time" $a.StartsAt }} to {{ template "pulsewatch.tim
 {{ $a.Annotations.description }}
 {{- with $a.Annotations.status_page }}
 Status page: {{ . }}
+{{- end }}
+{{- with $a.Annotations.runbook_url }}
+Runbook: {{ . }}
 {{- end }}
 {{- end }}
 {{- end }}

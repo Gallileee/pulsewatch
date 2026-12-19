@@ -7,7 +7,8 @@
 # ID, so the certificate and stalled-check alerts take the name from pulsewatch_up.
 # status_page links to the status page given as the external label status_page in
 # ../prometheus.yml (to the target's entry, #target-<id>, where there is a target); without
-# that label it is empty. ../alertmanager/templates/pulsewatch.tmpl puts it in the messages.
+# that label it is empty. runbook_url links to the alert's section of docs/alerts.md (what to
+# check, how to fix it). ../alertmanager/templates/pulsewatch.tmpl puts both in the messages.
 groups:
   - name: pulsewatch
     rules:
@@ -21,6 +22,7 @@ groups:
         annotations:
           summary: "{{ $labels.name }} is down"
           status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
           description: >-
             The latest checks of {{ $labels.name }} (target {{ $labels.target }},
             {{ $labels.type }}) have failed for 5 minutes, outside any maintenance window.
@@ -34,6 +36,7 @@ groups:
         annotations:
           summary: "{{ $labels.name }} is degraded"
           status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdegraded
           description: >-
             The checks of {{ $labels.name }} (target {{ $labels.target }}) have been degraded
             (slow, or a certificate about to expire) for 15 minutes.
@@ -53,6 +56,7 @@ groups:
         annotations:
           summary: "The certificate of {{ $labels.name }} expires in {{ $value | humanizeDuration }}"
           status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchcertificateexpiressoon
           description: >-
             The TLS certificate checked by target {{ $labels.target }} expires in less than
             14 days. Renew it.
@@ -67,6 +71,7 @@ groups:
         annotations:
           summary: "The certificate of {{ $labels.name }} expires in {{ $value | humanizeDuration }}"
           status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchcertificateexpiresverysoon
           description: >-
             The TLS certificate checked by target {{ $labels.target }} expires in less than
             3 days (a negative time means it has expired). Renew it now.
@@ -96,6 +101,7 @@ groups:
         annotations:
           summary: "{{ $labels.name }} hasn't been checked for {{ $value | humanizeDuration }}"
           status_page: "{{ with $externalLabels.status_page }}{{ . }}#target-{{ $labels.target }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchchecksstalled
           description: >-
             The latest check of {{ $labels.name }} (target {{ $labels.target }}) finished more
             than 3 check intervals ago: Pulsewatch is running but has stopped checking it, so
@@ -110,6 +116,7 @@ groups:
         annotations:
           summary: "Prometheus can't scrape Pulsewatch at {{ $labels.instance }}"
           status_page: "{{ with $externalLabels.status_page }}{{ . }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchscrapefailing
           description: >-
             The scrape of {{ $labels.instance }} (job {{ $labels.job }}) has failed for
             5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.
@@ -122,6 +129,7 @@ groups:
         annotations:
           summary: "Prometheus has no Pulsewatch scrape job"
           status_page: "{{ with $externalLabels.status_page }}{{ . }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchmissing
           description: >-
             There has been no up{job="pulsewatch"} series for 5 minutes: the scrape job was
             removed or renamed, so nothing watches the targets.

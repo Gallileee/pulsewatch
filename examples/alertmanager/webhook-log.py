@@ -7,8 +7,9 @@ Each alert looks like
     critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down
       The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, ...
       status page: http://localhost:8080#target-closed-port
+      runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
 (the receiver, the alert's status, its name and target, and its summary; then its
-description and its status_page annotation, each left out when empty). Python's standard
+description, its status_page and its runbook_url annotation, each left out when empty). Python's standard
 library only; it listens on port 8080 inside the Compose network and isn't published.
 """
 
@@ -31,6 +32,8 @@ def lines(payload):
             yield f"  {annotations['description']}"
         if annotations.get("status_page"):
             yield f"  status page: {annotations['status_page']}"
+        if annotations.get("runbook_url"):
+            yield f"  runbook: {annotations['runbook_url']}"
 
 
 class Handler(BaseHTTPRequestHandler):
