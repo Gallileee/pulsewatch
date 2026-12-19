@@ -41,7 +41,7 @@ text in `expect_body`), fix the target in the config and reload.
 its `degraded_after`, or (for a `tls` target) a certificate inside its `warn_days`.
 
 **Check:**
-1. If a certificate alert fires for the same target, this one is silenced by it: follow
+1. If a certificate alert fires for the same target, the example Alertmanager silences this one: follow
    [PulsewatchCertificateExpiresSoon](#pulsewatchcertificateexpiressoon).
 2. Otherwise, the check durations on the Grafana dashboard (*Check duration (p95)* panel): a slow
    climb (load, a growing table) or a jump at a deploy?
@@ -83,7 +83,7 @@ reload the server. Then fix the automation, so the next one renews on its own.
 
 **Means:** Pulsewatch is running and scraped, but one target's latest check finished more
 than 3 of its intervals ago (at least 2 minutes). Its down and degraded alerts are frozen at
-that last check, so they are silenced: nothing else would tell you the target went down.
+that last check, so the example Alertmanager silences them: nothing else would tell you the target went down.
 
 **Check:**
 1. Pulsewatch's log: are there still `msg=check` lines for the target? Did a `config

@@ -122,9 +122,10 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     intervals old, at least 2 minutes, for 5 minutes; critical, also during maintenance,
     which doesn't pause the checks), and when Prometheus can't scrape Pulsewatch or has no
     `pulsewatch` job at all.
-    Each alert names the target and has `severity`, `summary`, `description` and
+    Each alert names the target and has `severity`, `summary`, `description`,
     `status_page`, a link to the target on the status page (to the page for the scrape
-    alerts), ready for an Alertmanager. The link's address is the `status_page` external label
+    alerts), and `runbook_url`, a link to its section of the [alert runbook](docs/alerts.md)
+    (what it means, what to check, how to fix it), ready for an Alertmanager. The link's address is the `status_page` external label
     in [examples/prometheus.yml](examples/prometheus.yml) (`http://localhost:8080`, the
     Compose status page; put your `public_url` there; without it the link is empty). Unit
     tests next to it: `promtool test rules examples/prometheus/rules.test.yml`.
@@ -139,8 +140,8 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     your Slack, email or Discord receiver. For those,
     [templates/pulsewatch.tmpl](examples/alertmanager/templates/pulsewatch.tmpl) writes the
     message: a title like `FIRING (critical): Closed port is down` and a body with the
-    target, since when (from when to when once resolved), the description and the status page
-    link. The config shows, commented out, a Slack, Discord and email receiver using it.
+    target, since when (from when to when once resolved), the description, the status page
+    link and the runbook link. The config shows, commented out, a Slack, Discord and email receiver using it.
   - **Grafana dashboard:** [examples/grafana](examples/grafana) holds a dashboard on these
     metrics and the files that provision it, used by `docker compose up` (see
     [Running it](#running-it)).
@@ -252,12 +253,13 @@ docker compose logs -f webhook-log      # the notifications Alertmanager sends
 That also starts Alertmanager on http://localhost:9093 (127.0.0.1 only) with
 [examples/alertmanager/alertmanager.yml](examples/alertmanager/alertmanager.yml), and
 `webhook-log`, a few lines of Python that print each notification it is sent, with the
-alert's description and its link to the status page:
+alert's description and its links to the status page and the runbook:
 
 ```
 critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down
   The latest checks of Closed port (target closed-port, http) have failed for 5 minutes, outside any maintenance window.
   status page: http://localhost:8080#target-closed-port
+  runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
 critical: RESOLVED PulsewatchTargetDown target=closed-port: Closed port is down
   ...
 ```
@@ -272,6 +274,7 @@ Target: Closed port (closed-port)
 From 2026-12-12 09:55 UTC to 2026-12-12 10:41 UTC
 The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.
 Status page: http://localhost:8080#target-closed-port
+Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
 ```
 
 Prometheus finds Alertmanager by its Compose name (`dns_sd_configs` under `alerting:`), so
@@ -456,7 +459,9 @@ show is on every rule, every rule links to the status page). The workflow itself
   (`/healthz` does catch it).
 - The Compose Alertmanager is a single instance whose receivers only print to a log; a real
   setup needs your own receivers (and secrets, kept out of the repo). The status page link
-  in the alerts is one URL for the whole Prometheus (`external_labels` in its config).
+  in the alerts is one URL for the whole Prometheus (`external_labels` in its config). The
+  runbook links point to `docs/alerts.md` on this repository's `main` branch, so a copied
+  older `rules.yml` links to the latest runbook; change the URLs in your copy to keep your own.
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 
