@@ -85,7 +85,7 @@ func TestTemplatesUseRuleAnnotations(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"summary", "description", statusPageLabel} {
+	for _, want := range []string{"summary", "description", statusPageLabel, "runbook_url"} {
 		if !used[want] {
 			t.Errorf("the templates don't show the %s annotation", want)
 		}

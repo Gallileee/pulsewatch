@@ -3,7 +3,8 @@
 #   .github/scripts/alertmanager-test.sh <directory with alertmanager and amtool>
 # 1. amtool check-config, also with the commented-out chat/email receiver example enabled.
 # 2. The message templates (templates/pulsewatch.tmpl), rendered by amtool for the sample
-#    notifications in examples/alertmanager/testdata: exactly the expected text.
+#    notifications in examples/alertmanager/testdata: exactly the expected text, with the
+#    status page and runbook links.
 # 3. webhook-log.py prints exactly the expected lines for the same notifications.
 # 4. Each alert of examples/prometheus/rules.yml is routed by its severity: critical to the
 #    "critical" receiver, the rest to "default" (amtool config routes test).
@@ -61,6 +62,7 @@ Target: Closed port (closed-port)
 Since 2026-12-12 09:55 UTC
 The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.
 Status page: http://localhost:8080#target-closed-port
+Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
 EOF
 expect_text "title, resolved" render title resolved <<'EOF'
 RESOLVED (critical): Closed port is down
@@ -71,6 +73,7 @@ Target: Closed port (closed-port)
 From 2026-12-12 09:55 UTC to 2026-12-12 10:41 UTC
 The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.
 Status page: http://localhost:8080#target-closed-port
+Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
 EOF
 # Two alerts without a target or a link, one firing, one resolved, different summaries.
 expect_text "title, two scrape alerts" render title scrape <<'EOF'
@@ -80,10 +83,12 @@ expect_text "body, two scrape alerts" render body scrape <<'EOF'
 FIRING (critical): Prometheus can't scrape Pulsewatch at pulsewatch-a:8080
 Since 2026-12-12 08:00 UTC
 The scrape of pulsewatch-a:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.
+Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchscrapefailing
 
 RESOLVED (critical): Prometheus can't scrape Pulsewatch at pulsewatch-b:8080
 From 2026-12-12 08:00 UTC to 2026-12-12 08:20 UTC
 The scrape of pulsewatch-b:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.
+Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchscrapefailing
 EOF
 
 # webhook-log.py, sent the same notifications as Alertmanager would post them.
@@ -102,13 +107,17 @@ expect_text "webhook-log output" hook_lines <<'EOF'
 critical: FIRING PulsewatchTargetDown target=closed-port: Closed port is down
   The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.
   status page: http://localhost:8080#target-closed-port
+  runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
 critical: RESOLVED PulsewatchTargetDown target=closed-port: Closed port is down
   The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.
   status page: http://localhost:8080#target-closed-port
+  runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
 critical: FIRING PulsewatchScrapeFailing: Prometheus can't scrape Pulsewatch at pulsewatch-a:8080
   The scrape of pulsewatch-a:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.
+  runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchscrapefailing
 critical: RESOLVED PulsewatchScrapeFailing: Prometheus can't scrape Pulsewatch at pulsewatch-b:8080
   The scrape of pulsewatch-b:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.
+  runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchscrapefailing
 EOF
 
 # alert: and severity: lines of the rules, in order: "<alert> <severity>" per alert.

@@ -15,6 +15,7 @@
       },
       "annotations": {
         "description": "The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.",
+        "runbook_url": "https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown",
         "status_page": "http://localhost:8080#target-closed-port",
         "summary": "Closed port is down"
       },
@@ -39,6 +40,7 @@
   },
   "commonAnnotations": {
     "description": "The latest checks of Closed port (target closed-port, tcp) have failed for 5 minutes, outside any maintenance window.",
+    "runbook_url": "https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown",
     "status_page": "http://localhost:8080#target-closed-port",
     "summary": "Closed port is down"
   },

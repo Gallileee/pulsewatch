@@ -1,5 +1,43 @@
 # Progress log
 
+## 2026-12-19: a runbook link on every alert
+
+Why: next step 1 of the 2026-12-14 entry. An alert said what broke and linked to the status
+page, but not what to do about it. Plan: docs/plans/2026-12-19-runbook-links.md.
+
+Done:
+- `docs/alerts.md`: a section per rule (`## PulsewatchTargetDown` ...): what it means, what
+  to check first, how to fix or silence it, with the log line and commands for Compose.
+- `runbook_url` annotation on all 7 rules: the GitHub URL of docs/alerts.md on `main` +
+  `#<alert in lower case>` (GitHub's anchor for the heading). Fixed, not an external label:
+  the runbook belongs to this version of the rules.
+- `pulsewatch.body` prints `Runbook: <url>` under the status page line (also for the scrape
+  alerts, which have no status page link); `webhook-log.py` prints `runbook: <url>`.
+- Tests: `runbook_test.go` (every rule's URL; exactly one `##` section per rule, none for an
+  alert that doesn't exist, none twice); `TestTemplatesUseRuleAnnotations` requires
+  `runbook_url`; the 16 promtool `exp_annotations` expect it; alertmanager-test.sh compares
+  the rendered bodies and webhook-log's lines with the runbook lines; the compose smoke waits
+  for the real Closed port alert's runbook line.
+- README (rules, templates, example output, Limits), CHANGELOG (Unreleased), plan.
+
+Verified: `go vet ./...`, `gofmt -l .` clean; `go test -count=1 ./...` all 11 packages pass
+(Windows, Go 1.27.4). Mutation check 6/6 killed (wrong anchor, missing annotation, renamed
+section, section not a `##` heading, duplicate section, template showing status_page
+instead). webhook-log's output for the three samples is identical to the script's expected
+text (run locally with Python); the template body rendered with Go's text/template matches
+the expected amtool text.
+
+Not verified locally: promtool, amtool and the Compose stack (no binaries downloaded this
+run); CI runs all three.
+
+Next steps:
+1. Start the web server before the first checks: in the smoke run, a Self target on
+   `/healthz` failed its very first check because the monitor started before the listener.
+2. See a templated message delivered in CI: Mailpit in the `alerts` profile with an
+   `email_configs` receiver using the templates, and the compose smoke reading the email.
+3. Release the Unreleased section as v0.9.0, once the owner says so.
+
+
 ## 2026-12-14: /healthz fails when a target is overdue
 
 Why: next steps 1 and 2 of the 2026-12-12 dashboard entry. `/healthz` always said `ok`, so an

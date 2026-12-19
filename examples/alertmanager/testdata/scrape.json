@@ -12,6 +12,7 @@
       },
       "annotations": {
         "description": "The scrape of pulsewatch-a:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.",
+        "runbook_url": "https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchscrapefailing",
         "status_page": "",
         "summary": "Prometheus can't scrape Pulsewatch at pulsewatch-a:8080"
       },
@@ -30,6 +31,7 @@
       },
       "annotations": {
         "description": "The scrape of pulsewatch-b:8080 (job pulsewatch) has failed for 5 minutes: Pulsewatch is down or unreachable, so its targets aren't watched.",
+        "runbook_url": "https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchscrapefailing",
         "status_page": "",
         "summary": "Prometheus can't scrape Pulsewatch at pulsewatch-b:8080"
       },
@@ -48,6 +50,7 @@
     "severity": "critical"
   },
   "commonAnnotations": {
+    "runbook_url": "https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchscrapefailing",
     "status_page": ""
   },
   "externalURL": "http://localhost:9093"

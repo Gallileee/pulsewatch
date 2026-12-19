@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A runbook for every alert:** [docs/alerts.md](docs/alerts.md) has a section per alert
+  rule saying what it means, what to check first and how to fix it, and every rule links to
+  its section with a new `runbook_url` annotation. The message template prints it as
+  `Runbook: <link>` under the status page link, and `webhook-log` as `runbook: <link>`. A Go
+  test keeps exactly one section per rule, so a new or renamed rule can't ship without one.
 - **`/healthz` fails when checks stop:** it answers `503` with a line per target whose latest
   check finished longer ago than the PulsewatchChecksStalled limit (3 intervals, at least
   2 minutes), or that has had no first check that long since Pulsewatch started (or
