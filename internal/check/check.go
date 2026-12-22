@@ -42,8 +42,12 @@ type Result struct {
 	Status   Status        `json:"status"`
 	Latency  time.Duration `json:"latency_ns"`
 	// Code is the HTTP status code (http checks).
-	Code    int    `json:"code,omitempty"`
+	Code int `json:"code,omitempty"`
+	// Message is published (see Public): it names no address.
 	Message string `json:"message,omitempty"`
+	// Detail is the full message, for the log, when Message leaves out hosts or addresses. It
+	// has no URL, and isn't saved or published.
+	Detail string `json:"-"`
 	// CertExpiry is when the certificate expires (tls checks).
 	CertExpiry *time.Time `json:"cert_expiry,omitempty"`
 }
@@ -116,7 +120,9 @@ type HTTP struct {
 const maxBody = 1 << 20
 
 // Check requests the URL.
-func (h *HTTP) Check(ctx context.Context) Result {
+func (h *HTTP) Check(ctx context.Context) Result { return public(h.check(ctx)) }
+
+func (h *HTTP) check(ctx context.Context) Result {
 	r := Result{TargetID: h.ID, At: h.Clock.Now()}
 	ctx, cancel := context.WithTimeout(ctx, h.Timeout)
 	defer cancel()
@@ -178,7 +184,9 @@ type TLS struct {
 
 // Check makes a TLS handshake: down if it fails or the certificate isn't valid (verified at the
 // clock's time), degraded if it expires within WarnDays.
-func (t *TLS) Check(ctx context.Context) Result {
+func (t *TLS) Check(ctx context.Context) Result { return public(t.check(ctx)) }
+
+func (t *TLS) check(ctx context.Context) Result {
 	now := t.Clock.Now()
 	r := Result{TargetID: t.ID, At: now}
 	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
@@ -230,7 +238,9 @@ type DNS struct {
 }
 
 // Check resolves the name: down if it doesn't resolve, or to none of ExpectAddresses.
-func (d *DNS) Check(ctx context.Context) Result {
+func (d *DNS) Check(ctx context.Context) Result { return public(d.check(ctx)) }
+
+func (d *DNS) check(ctx context.Context) Result {
 	r := Result{TargetID: d.ID, At: d.Clock.Now()}
 	ctx, cancel := context.WithTimeout(ctx, d.Timeout)
 	defer cancel()
@@ -263,14 +273,18 @@ func down(r Result, start time.Time, format string, args ...any) Result {
 	return r
 }
 
-// describe turns an error into a short message; a deadline says how long it waited.
+// describe turns an error into a short message; a deadline says how long it waited. The message
+// may still name addresses: public takes them out.
 func describe(ctx context.Context, err error, timeout time.Duration) string {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Sprintf("timed out after %s", timeout)
 	}
 	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
-		return fmt.Sprintf("%s: no such host", dnsErr.Name)
+	if errors.As(err, &dnsErr) {
+		if dnsErr.IsNotFound {
+			return fmt.Sprintf("%s: no such host", dnsErr.Name)
+		}
+		return dnsErr.Error()
 	}
 	var certErr *tls.CertificateVerificationError
 	if errors.As(err, &certErr) {

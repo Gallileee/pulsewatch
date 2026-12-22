@@ -407,3 +407,121 @@ tests:
       - eval_time: 5m
         alertname: PulsewatchScrapeFailing
         exp_alerts: []
+
+  # Alertmanager's failed notifications, scraped every minute. Email: one at 3m (after its
+  # retries), one more at 8m, then the mail server is back. The alert fires a minute after the
+  # first, keeps firing between the two, and resolves 15 minutes after the second. Webhooks
+  # never fail, except for one cut off by a reload: no alert for them.
+  - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager",instance="am:9093",integration="email",reason="other"}'
+        values: "0x2 1x4 2x30"
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager",instance="am:9093",integration="email",reason="clientError"}'
+        values: "0x38"
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager",instance="am:9093",integration="webhook",reason="other"}'
+        values: "0x38"
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager",instance="am:9093",integration="webhook",reason="contextCanceled"}'
+        values: "0x2 1x35"
+      - series: 'up{job="alertmanager",instance="am:9093"}'
+        values: "1x38"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PulsewatchNotificationsFailing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PulsewatchNotificationsFailing
+        exp_alerts: &email_failing
+          - exp_labels:
+              severity: critical
+              integration: email
+            exp_annotations:
+              summary: "Alertmanager can't deliver alerts by email"
+              status_page: "http://localhost:8080"
+              runbook_url: "https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchnotificationsfailing"
+              description: "Alertmanager gave up on at least one email notification in the last 15 minutes, so somebody may not know about an alert. Look at Alertmanager's own list of alerts, and at its log for the reason."
+      - eval_time: 7m
+        alertname: PulsewatchNotificationsFailing
+        exp_alerts: *email_failing
+      - eval_time: 21m
+        alertname: PulsewatchNotificationsFailing
+        exp_alerts: *email_failing
+      - eval_time: 23m
+        alertname: PulsewatchNotificationsFailing
+        exp_alerts: []
+      - eval_time: 38m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: []
+
+  # Alertmanager stops answering at 2m: fires at 7m, resolves when it's back at 10m, with a
+  # new address (a recreated container); the old address, gone for good, doesn't fire it again.
+  - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
+    input_series:
+      - series: 'up{job="alertmanager",instance="10.0.0.5:9093"}'
+        values: "1 1 0x7 stale"
+      - series: 'up{job="alertmanager",instance="10.0.0.6:9093"}'
+        values: "_x10 1x20"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: &alertmanager_down
+          - exp_labels:
+              severity: critical
+              job: alertmanager
+            exp_annotations:
+              summary: "Prometheus can't reach Alertmanager"
+              status_page: "http://localhost:8080"
+              runbook_url: "https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchalertmanagerdown"
+              description: "No Alertmanager (job alertmanager) has answered a scrape for 5 minutes, so no alert is delivered to anybody, this one included."
+      - eval_time: 11m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: []
+
+  # Alertmanager vanishes from service discovery at 2m (no up series any more): fires at 7m
+  # all the same.
+  - interval: 1m
+    external_labels:
+      status_page: http://localhost:8080
+    input_series:
+      - series: 'up{job="alertmanager",instance="10.0.0.5:9093"}'
+        values: "1 1 stale"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: *alertmanager_down
+
+  # No Alertmanager at all (plain docker compose up), and two of which one is down (the
+  # other still takes the alerts): nothing.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="pulsewatch",instance="pulsewatch:8080"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PulsewatchNotificationsFailing
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="alertmanager",instance="a:9093"}'
+        values: "1x20"
+      - series: 'up{job="alertmanager",instance="b:9093"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PulsewatchAlertmanagerDown
+        exp_alerts: []

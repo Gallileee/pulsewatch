@@ -1,5 +1,56 @@
 # Progress log
 
+## 2026-12-22: undeliverable alerts, an incident feed, a faster compose job
+
+Plan: docs/plans/2026-12-22-incident-feed.md.
+
+Done, an alert when alerts can't be delivered (next step 2 of the entry below):
+- `examples/prometheus.yml` scrapes Alertmanager through the same DNS lookup as `alerting:`; two
+  rules, PulsewatchNotificationsFailing and PulsewatchAlertmanagerDown, with promtool tests and
+  runbook sections. Go tests: Alertmanager metrics in rules come from a known list and name the
+  scrape job; Alertmanager is scraped where alerts are sent.
+- PulsewatchAlertmanagerDown counts the Alertmanagers seen in the last hour instead of
+  `up == 0`: a stopped container can vanish from DNS, and then there is no `up` series.
+- The *Alert delivery* target in `examples/pulsewatch.yaml` (commented out) reports both, and a
+  dead Prometheus, through Pulsewatch's own alerts.
+- `alertmanager-smoke.sh broken` stops Mailpit, then Alertmanager, and waits for both alerts.
+- Checked by mutation: every rule's `for` one minute shorter or longer fails the promtool tests
+  (18 of 18), and so do 3 of 3 changes to the new expressions.
+
+Done, the incident feed:
+- `internal/web/feed.go`: `Feed` builds Atom from the store's incidents and the config's
+  windows; `GET /incidents.atom` with an ETag (no Last-Modified: an incident is dated to its
+  first failed check but known only after the second, so it could be hidden), and
+  `WriteSite` writes the same bytes. One entry per event, since readers announce new entries
+  and often ignore changed ones. Ids are name-based UUIDs of `public_url` and the incident's ID.
+- Run with the live status page's real history file: `-once -site` reads it and writes a valid
+  feed (it has no incidents yet, so no entries).
+
+Done, the compose CI job. Before, in its last 4 runs: 423 to 482 s. Where it went:
+- 5 minutes of `for` before PulsewatchTargetDown fires, plus 30 s scrapes, evaluations and DNS
+  lookups. `ci-config.sh` now writes copies of the example configs with shorter times
+  and fails if it changed any other number of lines than expected. What it no longer waits for
+  is in the promtool tests (see the mutation check above).
+- `sleep 120` so the screenshot has something to show: it is taken last now.
+- `playwright install --with-deps`: 20 to 208 s (apt took 190 s in one run). The runner has
+  Chrome.
+- `alertmanager-smoke.sh off` now has an alert firing without an Alertmanager. That showed
+  that Prometheus counts such an alert as dropped; the check for 0 dropped only passed because
+  nothing had fired yet. It now requires 0 errors.
+- After: 256 s in the first run, 90 s of which are the new checks (mail server and
+  Alertmanager stopped). 52 s of the rest was Prometheus's `--rules.alert.resend-delay` (a
+  minute) before the firing alert went to the Alertmanager it had just found: 5 s in CI now.
+
+After an independent test of the pull request:
+- Check messages are published only in known forms (`internal/check/public.go`): a `*url.Error`
+  had put the target's URL, token included, on the page. `store.Load` cleans old messages.
+
+Next steps:
+1. A dead man's switch: an always-firing alert to an outside service that reports its absence,
+   which also covers the whole machine being down. Needs an account there (the owner's call).
+2. Announce planned maintenance in the feed when it's added to the config (needs the time it was
+   first seen in the history file).
+
 ## 2026-12-22: alerts arrive as emails (Mailpit); the web server starts before the checks
 
 Why: next steps 1 and 2 of the 2026-12-19 entry. The templates were only ever rendered by

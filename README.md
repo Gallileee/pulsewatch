@@ -69,6 +69,16 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   (as free time, refreshed hourly); editing a window's note updates its event in place. A
   repeating window is listed as its times from 30 days ago to 90 days ahead, each an event in
   UTC (no RRULE, so daylight saving needs no time zone definitions in the feed).
+- **Incident feed:** `incidents.atom` tells visitors of an outage without opening the page.
+  Follow it in a feed reader (the page links to it, and readers find it from the page's
+  address). A target that goes down is an entry, its recovery another, and so are the start and
+  the end of a one-off maintenance window; repeating windows are routine and only in the
+  calendar. It has the 50 newest entries. A recovery is dated to the first good check, an outage
+  to the first failed one, so its entry appears a check or so after its time. Set `public_url`:
+  the links and the entries' ids are made from it (without it the links are relative), so
+  changing it later makes readers show the entries as new once. A maintenance entry is known
+  by the window's start: correcting its title, note, targets or end doesn't make it new, a
+  different start does.
 - **Alerts** go out when an incident opens or is resolved:
   - **Formats:** a Discord or Slack message, the whole incident as JSON to any webhook, or an
     email.
@@ -84,6 +94,17 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     check.
   - **Secrets:** webhook URLs and SMTP passwords come from `${ENVIRONMENT_VARIABLES}`. Errors
     and logs never show them.
+- **What the public sees of a failure:** the kind of error, never where it happened. Check
+  messages are on the status page, in `status.json`, in the incident feed and in alerts, so they
+  are limited to a list of known forms: an HTTP status, `EOF`, `timed out after 10s`, `dial:
+  connect: connection refused`, `no such host`, `certificate: signed by an unknown authority`,
+  how many addresses a name resolves to. URLs (with their tokens and passwords), redirect
+  addresses, host names, IP addresses, certificate names, `expect_body` texts and what a server
+  answered are left out; an error of any other form is just `request failed`. The log of a
+  running Pulsewatch adds a `detail` with the host, address or certificate name when that is
+  what failed, but never a URL, an expected text or an answer. `-once` logs no details, since
+  a GitHub Actions log may be public. Messages in an older history file are cleaned when it's
+  loaded. Target names, maintenance titles and notes are published as you write them.
 - **History:** the last 60 checks and hourly totals for 90 days, per target. It's saved to a
   JSON file every minute and on shutdown, written to a temporary file and renamed so a crash
   can't corrupt it. A file that can't be read is moved aside, not overwritten.
@@ -120,8 +141,10 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     15 minutes (warning), when a certificate expires in under 14 days (warning) or under 3
     (critical), when a target's checks have stopped (its latest check is more than 3 of its
     intervals old, at least 2 minutes, for 5 minutes; critical, also during maintenance,
-    which doesn't pause the checks), and when Prometheus can't scrape Pulsewatch or has no
-    `pulsewatch` job at all.
+    which doesn't pause the checks), when Prometheus can't scrape Pulsewatch or has no
+    `pulsewatch` job at all, and when the alerts themselves aren't delivered: Alertmanager gave
+    up on a notification, or doesn't answer Prometheus (both critical, see
+    [When alerts can't be delivered](#when-alerts-cant-be-delivered)).
     Each alert names the target and has `severity`, `summary`, `description`,
     `status_page`, a link to the target on the status page (to the page for the scrape
     alerts), and `runbook_url`, a link to its section of the [alert runbook](docs/alerts.md)
@@ -170,7 +193,7 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
 title: Gallileee status
 listen: ":8080"
 data_file: pulsewatch-data.json   # leave out to keep the history in memory only
-public_url: https://status.example.com   # linked from alerts
+public_url: https://status.example.com   # the page's address (no query, # or file name), linked from alerts and the feed
 incidents:
   failures_to_open: 2
   successes_to_resolve: 2
@@ -286,7 +309,7 @@ Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsew
 
 Prometheus finds Alertmanager by its Compose name (`dns_sd_configs` under `alerting:`), so
 without the profile it has no Alertmanager and doesn't try to send, rather than failing to
-reach one (it logs "Error refreshing DNS targets" every 30 seconds then, which is harmless).
+reach one (it logs that the name doesn't resolve every 30 seconds then, which is harmless).
 
 To get the emails in your own inbox:
 
@@ -304,6 +327,25 @@ reading its secret from a file in the same directory. For links that work from o
 `status_page` external label in `examples/prometheus.yml` to your status page's address. Pulsewatch's own alerts (`alerts:` in its config) don't need Alertmanager at all. To
 use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job named
 `pulsewatch` (or rename it in both).
+
+#### When alerts can't be delivered
+
+A wrong password or a revoked webhook makes Alertmanager fail quietly: only its log says so.
+Prometheus therefore scrapes Alertmanager too, and two rules watch the way out:
+
+| Alert | Fires when | Who is told |
+| --- | --- | --- |
+| `PulsewatchNotificationsFailing` | Alertmanager gave up on a notification: after retrying for `group_interval` (5 minutes), or at once for a 4xx from a webhook | The receiver's other channels. In the example the webhook reports a broken email, and the other way round. |
+| `PulsewatchAlertmanagerDown` | no Alertmanager has answered for 5 minutes, though one did in the last hour | Nobody: Alertmanager sends the messages. It shows on Prometheus's Alerts page. |
+
+**If the broken channel is your only one, no message about it can reach you**: the alert is
+only on http://localhost:9090/alerts and in Alertmanager, for whoever looks. Being told takes a
+way out that doesn't go through Alertmanager, and Pulsewatch has one, its own `alerts:`. The
+commented-out *Alert delivery* target at the end of
+[examples/pulsewatch.yaml](examples/pulsewatch.yaml) asks Prometheus whether Alertmanager is up
+and delivering. It goes down when either isn't so, or Prometheus is gone, and Pulsewatch then
+reports it like any other outage. Give those alerts another mail server or service than
+Alertmanager's. The [runbook](docs/alerts.md#pulsewatchnotificationsfailing) says what to check.
 
 ![The Grafana dashboard after five minutes of checks (from the CI run: one target is down on purpose)](docs/grafana-dashboard.png)
 
@@ -326,7 +368,7 @@ level=INFO msg="config reloaded" targets=3 added=[Extra] removed=[] alerts=0 mai
 
 Pulsewatch doesn't have to run all the time. `pulsewatch -once` checks every target once,
 saves the history and exits, and `-site DIR` also writes the status page as static files
-(`index.html`, `status.json`, `maintenance.ics`, `badge/`, `static/`). The incident streaks are saved with the history, so
+(`index.html`, `status.json`, `maintenance.ics`, `incidents.atom`, `badge/`, `static/`). The incident streaks are saved with the history, so
 two runs in a row that fail open an incident like two checks in a row do. Nothing about the
 history changes between modes, so a `pulsewatch-data.json` from a server works here too.
 
@@ -375,7 +417,7 @@ next evening, and one for the outage endpoint ended two days before (it's in the
 | `internal/monitor` | One goroutine per target, a semaphore for concurrency, and the event broker for live updates. |
 | `internal/notify` | Webhook, Discord and Slack formats, retries with backoff, sending in the background. |
 | `internal/metrics` | Prometheus text format written by hand: a handful of series need no client library. |
-| `internal/web` | Status page (`html/template`, embedded files), JSON, SSE, metrics, security headers. |
+| `internal/web` | Status page (`html/template`, embedded files), JSON, calendar, incident feed, SSE, metrics, security headers. |
 | `internal/clock` | Real and fake clocks, so tests move time instead of sleeping. |
 | `internal/demo` | The misbehaving demo service. |
 
@@ -424,10 +466,15 @@ CI runs those on Linux (with `-race`) and Windows. It also builds the Docker ima
 smoke test of the demo inside it, and starts the Compose stack to check that every query of
 the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard)
 and that Prometheus evaluates the alert rules; then it adds the `alerts` profile and waits
-for the closed port target's PulsewatchTargetDown (the real rule, 5 minutes) to reach
+for the closed port target's PulsewatchTargetDown to reach
 Alertmanager, the `critical` webhook and the Mailpit inbox, where the email's subject and whole
 body (runbook link included) are compared with the expected text. Then it opens the port and
-does the same with the resolved email. A separate job runs `promtool check config` and the
+does the same with the resolved email. Last, it stops the mail server and waits for
+PulsewatchNotificationsFailing at the webhook, and stops Alertmanager and waits for
+PulsewatchAlertmanagerDown in Prometheus. That job runs the example configs with shorter times
+(`.github/scripts/ci-config.sh`: scrapes every 5 seconds, alerts pending for 20 seconds) and
+nothing else changed; the real times are tested by the rules' unit tests, which fail if any
+rule waits a minute more or less. A separate job runs `promtool check config` and the
 rules' unit tests with a checksum-pinned promtool, and checks the Alertmanager config with
 `amtool` from the matching release (also with the example mail server and chat receiver uncommented):
 the message templates rendered for sample firing and resolved notifications
@@ -455,6 +502,11 @@ show is on every rule, every rule links to the status page). The workflow itself
   somewhere else, or point an outside check at `/healthz`, which fails when checks stop. On GitHub Actions, a failed run
   shows on the Actions tab, and the page's "Updated" time stops moving.
 - Uptime counts whole hours, so "24 hours" may include up to one more hour. Days are in UTC.
+- The history is saved every minute. A Pulsewatch killed (`kill -9`, a power cut) within a minute
+  of an outage opening forgets that incident; after the restart the same outage opens as a new
+  one, a second entry for readers of the feed. A normal stop saves first.
+- The incident feed is one for the whole page, not per target, and doesn't announce maintenance
+  ahead of time (the calendar does). A maintenance window removed from the config leaves it.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).
 - Email alerts are plain text, one email per incident change, sent with `AUTH PLAIN` only
   (what Gmail app passwords, Fastmail, Mailgun and most providers accept); no OAuth2 login,
@@ -490,6 +542,9 @@ show is on every rule, every rule links to the status page). The workflow itself
   in the alerts is one URL for the whole Prometheus (`external_labels` in its config). The
   runbook links point to `docs/alerts.md` on this repository's `main` branch, so a copied
   older `rules.yml` links to the latest runbook; change the URLs in your copy to keep your own.
+- PulsewatchAlertmanagerDown needs to have seen an Alertmanager: one that never started, or that
+  was gone when Prometheus restarted, looks the same as having none (plain `docker compose up`)
+  and doesn't fire. The *Alert delivery* target does notice.
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 

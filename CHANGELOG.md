@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- **Security: a failed check published the target's whole URL.** When a server closed the
+  connection, answered something that isn't HTTP or redirected badly, the message on the status
+  page, in `status.json` and in alerts was Go's error with the URL in it, including any token in
+  its query. DNS, certificate and `expect_body` messages could name internal hosts, addresses and
+  texts. Messages now say only what went wrong, from a list of known forms (see "What the public
+  sees of a failure" in the README), and an existing history file is cleaned when it's loaded.
+  A config error no longer prints a target's URL. **If a target's URL holds a token or an
+  internal address, update, and replace the token:** it may have been published, sent to
+  alert channels, logged, or kept in a copy of the page or the history file.
+- **An alert when alerts can't be delivered:** Prometheus scrapes Alertmanager as well, and two
+  new critical rules watch it. PulsewatchNotificationsFailing fires when Alertmanager gives up on
+  a notification and names the kind of channel; the receiver's other channels deliver it.
+  PulsewatchAlertmanagerDown fires when no Alertmanager answers Prometheus. If the broken channel
+  is the only one, no message can come from Alertmanager: the README and the
+  [runbook](docs/alerts.md) say so, and `examples/pulsewatch.yaml` has a commented-out *Alert
+  delivery* target with which Pulsewatch reports it through its own alerts. Without the `alerts`
+  profile nothing changes. CI breaks the mail server and Alertmanager for real and waits for
+  both alerts.
+- **`public_url` must be the page's address only.** One with a query, a `#`, a file name such as
+  `index.html`, or a user name and password is a config error now, since links are made by
+  adding to it.
+- **An incident feed for visitors:** `incidents.atom`, linked from the status page and found by
+  feed readers, has an entry when a target goes down and one when it's back, and the same for
+  one-off maintenance windows, with links to the target on the page. It is made from the history
+  Pulsewatch already keeps (the data file is unchanged) and also written by `-once -site`. Ids
+  stay the same from run to run, an unchanged feed is answered with `304`, and it holds the 50
+  newest entries. Set `public_url` for absolute links.
+- The compose CI job no longer waits for real alert times, a fixed two minutes for the
+  screenshot or a browser download: it runs the example configs with shorter times, and
+  promtool keeps testing the real ones.
+
 ## v0.9.0 — Alerts that arrive, with a runbook (2026-12-22)
 
 - **Alerts as emails in Compose:** the `alerts` profile also starts

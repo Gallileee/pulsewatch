@@ -84,20 +84,41 @@ var (
 	// Prometheus's own series for a scrape: up{job="..."}.
 	upSeries = regexp.MustCompile(`\bup\s*\{([^}]*)\}`)
 	jobValue = regexp.MustCompile(`\bjob\s*=\s*"([^"]*)"`)
+	// Alertmanager's own metrics, with their matchers.
+	alertmanagerSeries = regexp.MustCompile(`\b(alertmanager_[a-z_]+)\s*(?:\{([^}]*)\})?`)
 	// {{ $labels.name }} in annotations.
 	templateLabel = regexp.MustCompile(`\$labels\.([A-Za-z_]+)`)
 )
 
+// alertmanagerMetrics are the metrics of the Alertmanager in docker-compose.yml that the rules
+// may use, with their labels. The compose CI job makes the alerts on them fire for real.
+var alertmanagerMetrics = map[string][]string{
+	"alertmanager_notifications_failed_total": {"integration", "reason"},
+}
+
 func TestRulesUseExportedMetrics(t *testing.T) {
-	names, labels := exported(t)
+	names, exportedLabels := exported(t)
 	// up{job, instance} comes from Prometheus, not from /metrics.
-	scrape := maps.Clone(labels)
-	scrape["job"], scrape["instance"] = true, true
+	exportedLabels["job"], exportedLabels["instance"] = true, true
 	jobs, _ := prometheusConfig(t)
 	for _, r := range loadRules(t) {
 		up := upSeries.FindAllStringSubmatch(r.Expr, -1)
-		if !metricName.MatchString(r.Expr) && len(up) == 0 {
-			t.Errorf("%s: no pulsewatch metric and no up{job=...} in %q", r.Alert, r.Expr)
+		am := alertmanagerSeries.FindAllStringSubmatch(r.Expr, -1)
+		if !metricName.MatchString(r.Expr) && len(up) == 0 && len(am) == 0 {
+			t.Errorf("%s: no pulsewatch or alertmanager metric and no up{job=...} in %q", r.Alert, r.Expr)
+		}
+		scrape := maps.Clone(exportedLabels)
+		for _, m := range am {
+			labels, ok := alertmanagerMetrics[m[1]]
+			if !ok {
+				t.Errorf("%s: %s isn't one of the known Alertmanager metrics", r.Alert, m[1])
+			}
+			for _, l := range labels {
+				scrape[l] = true
+			}
+			if j := jobValue.FindStringSubmatch(m[2]); j == nil || j[1] != "alertmanager" || !slices.Contains(jobs, j[1]) {
+				t.Errorf("%s: %s doesn't name the alertmanager scrape job of prometheus.yml %v", r.Alert, m[0], jobs)
+			}
 		}
 		checkExpr(t, r.Alert, r.Expr, names, scrape)
 		for _, u := range up {
@@ -109,7 +130,7 @@ func TestRulesUseExportedMetrics(t *testing.T) {
 		for key, text := range r.Annotations {
 			for _, l := range templateLabel.FindAllStringSubmatch(text, -1) {
 				if !scrape[l[1]] {
-					t.Errorf("%s: annotation %s uses $labels.%s, which /metrics doesn't write", r.Alert, key, l[1])
+					t.Errorf("%s: annotation %s uses $labels.%s, which the metrics don't have", r.Alert, key, l[1])
 				}
 			}
 		}

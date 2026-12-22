@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -111,7 +112,7 @@ targets:
 		"max_concurrent",
 		`alert "team": format "pager" isn't webhook, discord, slack or email`,
 		`alert "hook": url isn't an http(s) URL`,
-		`target "Web": url "ftp://example.com"`,
+		`target "Web": url isn't an http(s) URL`,
 		`target "Web": interval must be at least 5s`,
 		`target "web": another target has the same name`,
 		`target "Cert": host "https://example.com/"`,
@@ -266,5 +267,34 @@ targets:
 	}
 	if strings.Contains(err.Error(), `alert "plain": username`) {
 		t.Errorf("username and password are both set for plain:\n%v", err)
+	}
+}
+
+// The feed and the alerts add to public_url, so it has to be the page's address and no more.
+func TestPublicURL(t *testing.T) {
+	parse := func(url string) error {
+		_, err := Parse([]byte("public_url: " + strconv.Quote(url) + "\ntargets: [{name: A, url: https://a.test}]\n"))
+		return err
+	}
+	for _, good := range []string{"", "https://status.test", "https://status.test/", "http://localhost:8080", "http://[::1]:8080/",
+		"https://gallileee.github.io/pulsewatch/", "https://gallileee.github.io/pulsewatch", "https://a.test/my.site", "https://a.test/v1.2/",
+		"https://a.test/index.html/", "https://a.test/caf%C3%A9"} {
+		if err := parse(good); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
+	}
+	for bad, want := range map[string]string{
+		"https://a.test/?token=S3CRET": "without a ? or #",
+		"https://a.test/?":             "without a ? or #",
+		"https://a.test/#top":          "without a ? or #",
+		"https://a.test/#":             "without a ? or #",
+		"https://a.test/index.html":    "without the file name index.html",
+		"https://a.test/x/Status.PHP":  "without the file name Status.PHP",
+		"https://me:S3CRET@a.test/":    "without a user name or password",
+		"ftp://a.test/":                "isn't an http(s) URL",
+	} {
+		if err := parse(bad); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "S3CRET") {
+			t.Errorf("%s: %v, want %q", bad, err, want)
+		}
 	}
 }

@@ -12,4 +12,5 @@ pulsewatch-data.json.*
 .env
 
 # Written by the compose CI job
-/.github/ci/alertmanager.yml
+/.github/ci/generated/
+/.github/ci/alert-delivery.yaml

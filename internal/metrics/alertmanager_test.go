@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -421,17 +422,20 @@ func TestComposeAlertmanager(t *testing.T) {
 		}
 	}
 
+	type discovery struct {
+		JobName      string `yaml:"job_name"`
+		DNSSDConfigs []struct {
+			Names []string `yaml:"names"`
+			Type  string   `yaml:"type"`
+			Port  int      `yaml:"port"`
+		} `yaml:"dns_sd_configs"`
+		StaticConfigs []any `yaml:"static_configs"`
+	}
 	var prom struct {
 		Alerting struct {
-			Alertmanagers []struct {
-				DNSSDConfigs []struct {
-					Names []string `yaml:"names"`
-					Type  string   `yaml:"type"`
-					Port  int      `yaml:"port"`
-				} `yaml:"dns_sd_configs"`
-				StaticConfigs []any `yaml:"static_configs"`
-			} `yaml:"alertmanagers"`
+			Alertmanagers []discovery `yaml:"alertmanagers"`
 		} `yaml:"alerting"`
+		ScrapeConfigs []discovery `yaml:"scrape_configs"`
 	}
 	loadYAML(t, "prometheus.yml", &prom)
 	found := false
@@ -452,5 +456,16 @@ func TestComposeAlertmanager(t *testing.T) {
 	}
 	if !slices.Contains(am.Ports, "127.0.0.1:9093:9093") {
 		t.Errorf("alertmanager ports %v, want 127.0.0.1:9093:9093", am.Ports)
+	}
+	// It is scraped where the alerts are sent. A static target would be down, and so an alert,
+	// whenever the profile is off.
+	i := slices.IndexFunc(prom.ScrapeConfigs, func(c discovery) bool { return c.JobName == "alertmanager" })
+	if i < 0 {
+		t.Fatal("prometheus.yml has no scrape job alertmanager")
+	}
+	job := prom.ScrapeConfigs[i]
+	job.JobName = ""
+	if len(prom.Alerting.Alertmanagers) != 1 || !reflect.DeepEqual(job, prom.Alerting.Alertmanagers[0]) {
+		t.Errorf("prometheus.yml scrapes Alertmanager at %+v but sends alerts to %+v", job, prom.Alerting.Alertmanagers)
 	}
 }

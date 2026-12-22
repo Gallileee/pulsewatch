@@ -1,7 +1,10 @@
 package monitor
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -308,5 +311,32 @@ func TestRunMarksTheTargetsWatched(t *testing.T) {
 	late := mon.Metrics.Overdue(limit.Add(time.Millisecond / 2))
 	if len(late) != 1 || late[0].ID != "b" || late[0].Checked || !late[0].Since.Equal(t0) {
 		t.Errorf("overdue %+v, want only b, unchecked since %v", late, t0)
+	}
+}
+
+type detailed struct{}
+
+func (detailed) Check(context.Context) check.Result {
+	return check.Result{At: time.Now(), Status: check.Down, Message: "no such host", Detail: "db.internal: no such host"}
+}
+
+// The running service logs which host failed; -once doesn't, since its log may be public.
+func TestDetailsAreLoggedOnlyByTheService(t *testing.T) {
+	for _, once := range []bool{false, true} {
+		var log bytes.Buffer
+		cfg := &config.Config{MaxConcurrent: 1, Targets: []config.Target{{ID: "db", Name: "DB", Interval: config.Duration(time.Minute)}}}
+		st := store.New()
+		m := New(cfg, []check.Checker{detailed{}}, st, metrics.New("test", nil), nil, clock.Real{}, slog.New(slog.NewTextHandler(&log, nil)))
+		if once {
+			m.RunOnce(context.Background())
+		} else {
+			m.CheckOnce(context.Background(), m.Targets[0])
+		}
+		if got := strings.Contains(log.String(), "db.internal"); got == once {
+			t.Errorf("once %v: %s", once, log.String())
+		}
+		if last, _ := st.Last("db"); last.Message != "no such host" {
+			t.Errorf("%+v", last)
+		}
 	}
 }

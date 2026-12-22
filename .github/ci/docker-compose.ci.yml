@@ -1,13 +1,31 @@
-# Used by the compose CI job on top of docker-compose.yml.
+# Used by the compose CI job on top of docker-compose.yml. .github/ci/generated holds the
+# example configs with shorter times, written by .github/scripts/ci-config.sh.
 services:
   pulsewatch:
     volumes:
       - ./.github/ci/pulsewatch.yaml:/etc/pulsewatch/pulsewatch.yaml:ro
-  # The repo's config with a shorter group_interval, written by the job (see ci.yml).
+  prometheus:
+    # The image's own arguments, and one more: an alert already firing when Alertmanager appears
+    # is sent to it after 5 seconds, not at the next resend a minute later.
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --rules.alert.resend-delay=5s
+    volumes:
+      - type: bind
+        source: ./.github/ci/generated/prometheus.yml
+        target: /etc/prometheus/prometheus.yml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.github/ci/generated/prometheus
+        target: /etc/prometheus/prometheus
+        read_only: true
+        bind: {create_host_path: false}
   alertmanager:
     volumes:
       - type: bind
-        source: ./.github/ci/alertmanager.yml
+        source: ./.github/ci/generated/alertmanager.yml
         target: /etc/alertmanager/alertmanager.yml
         read_only: true
         bind: {create_host_path: false}

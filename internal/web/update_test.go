@@ -15,7 +15,7 @@ func TestUpdateChangesWhatIsServed(t *testing.T) {
 	h := s.Handler()
 	window := config.Maintenance{Title: "Disk swap", Start: config.Time{Time: now.Add(time.Hour)},
 		End: config.Time{Time: now.Add(2 * time.Hour)}}
-	s.Update("Acme services", targets[1:2], []config.Maintenance{window})
+	s.Update("Acme services", "https://new.test", targets[1:2], []config.Maintenance{window})
 
 	page := get(t, h, "/").Body.String()
 	for _, want := range []string{"Acme services", "API", "Disk swap"} {
@@ -32,6 +32,9 @@ func TestUpdateChangesWhatIsServed(t *testing.T) {
 	}
 	if ics := get(t, h, "/maintenance.ics").Body.String(); !strings.Contains(ics, "Disk swap") {
 		t.Errorf("calendar:\n%s", ics)
+	}
+	if feed := get(t, h, "/incidents.atom").Body.String(); !strings.Contains(feed, "https://new.test/#target-api") {
+		t.Errorf("feed:\n%s", feed)
 	}
 	dir := t.TempDir()
 	if err := s.WriteSite(dir); err != nil {
@@ -50,7 +53,7 @@ func TestUpdateWhileServing(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 20 {
-				for _, path := range []string{"/", "/api/status", "/maintenance.ics", "/partials/live"} {
+				for _, path := range []string{"/", "/api/status", "/maintenance.ics", "/incidents.atom", "/partials/live"} {
 					if code := get(t, h, path).Code; code != 200 {
 						t.Errorf("GET %s: %d", path, code)
 					}
@@ -59,7 +62,7 @@ func TestUpdateWhileServing(t *testing.T) {
 		}()
 	}
 	for i := range 50 {
-		s.Update("Title", targets[:1+i%3], nil)
+		s.Update("Title", "https://new.test", targets[:1+i%3], nil)
 	}
 	wg.Wait()
 }

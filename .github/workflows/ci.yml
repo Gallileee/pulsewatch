@@ -70,36 +70,33 @@ jobs:
   # The Compose stack: Pulsewatch checks the example targets, Prometheus scrapes it, and the
   # provisioned Grafana dashboard gets data for every panel. A screenshot is uploaded. Then the
   # alerts profile adds Alertmanager and Mailpit, and a real alert has to arrive as an email, both
-  # when it fires and when it is resolved.
+  # when it fires and when it is resolved. Last, the mail server and then Alertmanager stop, and
+  # the alerts about that have to fire. The configs are the examples with shorter times
+  # (ci-config.sh); the rules job tests the real ones.
   compose:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
+      - run: bash .github/scripts/ci-config.sh
       - run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml up -d --build --wait
       - run: bash .github/scripts/grafana-smoke.sh
       - run: bash .github/scripts/prometheus-smoke.sh
       - run: bash .github/scripts/alertmanager-smoke.sh off
-      # A resolved alert waits for group_interval: 30 seconds here instead of 5 minutes.
-      - name: Alertmanager config with a short group_interval
-        run: |
-          sed 's/^  group_interval: 5m$/  group_interval: 30s/' examples/alertmanager/alertmanager.yml > .github/ci/alertmanager.yml
-          grep -q '^  group_interval: 30s$' .github/ci/alertmanager.yml
-      # Started before the screenshot, so PulsewatchTargetDown's 5 minutes run meanwhile.
       - run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml --profile alerts up -d --wait
+      - run: bash .github/scripts/alertmanager-smoke.sh on
+      - run: bash .github/scripts/alertmanager-smoke.sh broken
+      # Last, so the graphs have minutes of checks to show without waiting for them. The runner's
+      # own Chrome: installing a browser took between half a minute and four.
       - name: screenshot of the dashboard
         run: |
-          npx -y playwright@1.66.0 install --with-deps chromium
-          # A few more minutes of checks, so the graphs have lines rather than single points.
-          sleep 120
-          npx -y playwright@1.66.0 screenshot --browser chromium --viewport-size "1440, 1450" \
+          npx -y playwright@1.66.0 screenshot --channel chrome --viewport-size "1440, 1450" \
             --wait-for-timeout 8000 "http://localhost:3000/d/pulsewatch/pulsewatch?kiosk&from=now-5m&to=now" grafana.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: grafana-dashboard
           path: grafana.png
-      - run: bash .github/scripts/alertmanager-smoke.sh on
       - if: failure()
         run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml --profile alerts logs
 

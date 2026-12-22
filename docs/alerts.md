@@ -14,8 +14,11 @@ link) shows the latest result, and Pulsewatch logs every check that isn't up:
 
 ```bash
 docker compose logs pulsewatch | grep 'target=<id>'
-# level=INFO msg=check target=closed-port status=down message="dial tcp 127.0.0.1:1: connection refused"
+# level=INFO msg=check target=closed-port status=down message="dial: connect: connection refused"
 ```
+
+The status page and the alerts leave out hosts and addresses. When one of those is what failed
+(a DNS name, a certificate), the log line of a running Pulsewatch has it as `detail`.
 
 ## PulsewatchTargetDown
 
@@ -119,3 +122,60 @@ was renamed, so nothing watches the targets (and PulsewatchScrapeFailing can't f
 http://localhost:9090/targets. The rules expect the job to be named `pulsewatch`.
 
 **Fix:** put the job back, or rename the job in rules.yml too, and reload Prometheus.
+
+## PulsewatchNotificationsFailing
+
+**Means:** Alertmanager gave up on at least one notification in the last 15 minutes. The
+summary names the kind of channel (`email`, `webhook`, `slack`, ...). It retries for a
+`group_interval` first (5 minutes in the example), a mail server that refuses the password
+included; only an error it takes for final, such as a 4xx from a webhook, counts at once. So
+this is not a hiccup, and an alert may be firing that nobody was told about.
+
+**Who gets this alert:** it goes out through the same Alertmanager, to the `critical` receiver.
+That receiver's *other* channels deliver it (in the example, the webhook when the email is
+broken, and the other way round). **If the broken channel is your only one, nobody gets a
+message.** The alert then only shows on Prometheus's Alerts page
+(http://localhost:9090/alerts) and in Alertmanager (http://localhost:9093), for whoever looks.
+To be told anyway, use a way out that doesn't pass through Alertmanager:
+- a second, different channel on the `critical` receiver covers a broken channel, but not a
+  broken Alertmanager;
+- Pulsewatch's own alerts cover both, and a dead Prometheus: the commented-out *Alert delivery*
+  target in [examples/pulsewatch.yaml](../examples/pulsewatch.yaml) goes down while this alert
+  fires, and Pulsewatch reports it through its own `alerts:` (and on the status page). Give
+  those a different mail server or service, or they break together.
+
+**Check:**
+1. http://localhost:9093: which alerts are active now? Deal with those first; you may be the
+   first to see them.
+2. `docker compose logs alertmanager | grep -i 'notify'`: the log names the receiver and the
+   error. `connection refused` or a timeout is the server or the network, `535` a wrong password,
+   a 4xx a webhook URL that was revoked.
+3. Did the password, the webhook or `alertmanager.yml` change recently?
+
+**Fix:** correct the server, password file or URL, then
+`docker compose --profile alerts up -d --force-recreate alertmanager`. Alertmanager sends what
+is still firing again at the next `group_interval`; an alert that fired and resolved meanwhile
+is never sent. This alert resolves 15 minutes after the last failure.
+
+## PulsewatchAlertmanagerDown
+
+**Means:** Prometheus has had no answer from any Alertmanager for 5 minutes, though there was
+one in the last hour. Alerts still fire in Prometheus, but none is delivered.
+
+**Who gets this alert:** nobody gets a message: Alertmanager is what sends them. It shows on
+http://localhost:9090/alerts only. The *Alert delivery* target described under
+[PulsewatchNotificationsFailing](#pulsewatchnotificationsfailing) is how to be told.
+
+An hour after Alertmanager was last seen in service discovery, or once Prometheus restarts
+without finding it, Prometheus can't tell "gone" from "never had one" and the alert ends. The
+*Alert delivery* target stays down.
+
+**Check:**
+1. `docker compose --profile alerts ps`: is the `alertmanager` container running, or restarting?
+2. `docker compose logs --tail 50 alertmanager`: an error in `alertmanager.yml` or a template
+   keeps it from starting (`amtool check-config` shows the same error).
+3. http://localhost:9090/targets: the error of the `alertmanager` scrape.
+
+**Fix:** fix the config and start it again (`docker compose --profile alerts up -d
+alertmanager`). What is still firing is delivered then. If you removed Alertmanager on purpose,
+the alert ends within the hour.

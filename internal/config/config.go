@@ -93,7 +93,7 @@ type Config struct {
 	DataFile string `yaml:"data_file"`
 	// MaxConcurrent limits how many checks run at the same time (10 by default).
 	MaxConcurrent int `yaml:"max_concurrent"`
-	// PublicURL is where the status page is reachable, linked from alerts.
+	// PublicURL is where the status page is reachable, linked from alerts and the incident feed.
 	PublicURL string   `yaml:"public_url"`
 	Incidents Incident `yaml:"incidents"`
 	Alerts    []Alert  `yaml:"alerts"`
@@ -424,8 +424,10 @@ func (c *Config) validate() error {
 	if c.Incidents.FailuresToOpen < 1 || c.Incidents.SuccessesToResolve < 1 {
 		add("incidents: failures_to_open and successes_to_resolve must be at least 1")
 	}
-	if c.PublicURL != "" && !isHTTPURL(c.PublicURL) {
-		add("public_url %q isn't an http(s) URL", c.PublicURL)
+	if c.PublicURL != "" {
+		if problem := publicURLProblem(c.PublicURL); problem != "" {
+			add("public_url %s", problem) // not shown: it may hold a password
+		}
 	}
 	for i, a := range c.Alerts {
 		where := fmt.Sprintf("alerts[%d]", i)
@@ -469,7 +471,7 @@ func (c *Config) validate() error {
 		switch t.Type {
 		case TypeHTTP:
 			if !isHTTPURL(t.URL) {
-				add("%s: url %q isn't an http(s) URL", where, t.URL)
+				add("%s: url isn't an http(s) URL", where) // not shown: it may hold a secret
 			}
 			for _, code := range t.ExpectStatus {
 				if code < 100 || code > 599 {
@@ -605,6 +607,28 @@ func (a Alert) emailProblems() []string {
 func isHTTPURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// pageFile is a last path segment that names a page, not a directory (a directory may have a
+// dot too: /my.site).
+var pageFile = regexp.MustCompile(`(?i)[^/]+\.(?:x?html?|php|aspx?|jsp|cgi)$`)
+
+// publicURLProblem says why public_url can't be the status page's address, or "". Links are
+// made by adding to it (incidents.atom, #target-web), and it's published in them.
+func publicURLProblem(s string) string {
+	if !isHTTPURL(s) {
+		return "isn't an http(s) URL"
+	}
+	u, _ := url.Parse(s)
+	switch file := pageFile.FindString(u.Path); {
+	case u.User != nil:
+		return "is published: write it without a user name or password"
+	case strings.ContainsAny(s, "?#"):
+		return "must be the page's address without a ? or #, like https://status.example.com/"
+	case file != "":
+		return "must be the page's address without the file name " + file + ", like https://status.example.com/"
+	}
+	return ""
 }
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)

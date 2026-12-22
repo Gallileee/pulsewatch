@@ -8,6 +8,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="static/style.css">
   <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" type="application/atom+xml" title="{{.Title}}: incidents" href="incidents.atom">
   <script src="static/app.js" defer></script>
 </head>
 <body data-mode="{{if .Static}}static{{else}}live{{end}}">
@@ -89,7 +90,10 @@
 </section>
 
 <section class="incidents" aria-labelledby="incidents-title">
-  <h2 id="incidents-title">{{if .PastMaintenance}}Incidents and maintenance{{else}}Incidents{{end}}</h2>
+  <div class="section-head">
+    <h2 id="incidents-title">{{if .PastMaintenance}}Incidents and maintenance{{else}}Incidents{{end}}</h2>
+    <a href="incidents.atom" class="muted">Follow in a feed reader</a>
+  </div>
   {{if .History}}
   <ol>
     {{range .History}}

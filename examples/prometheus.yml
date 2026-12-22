@@ -9,7 +9,8 @@ global:
     status_page: http://localhost:8080
 
 # Alerting rules for Pulsewatch's metrics (target down outside maintenance, degraded,
-# certificate expiring, Pulsewatch not scraped), with promtool unit tests next to them.
+# certificate expiring, Pulsewatch not scraped, alerts not delivered), with promtool unit tests
+# next to them.
 # The path is relative to this file; Compose mounts examples/prometheus there too.
 rule_files:
   - prometheus/rules.yml
@@ -19,7 +20,7 @@ rule_files:
 # resolve, so Prometheus has no Alertmanager and sends nothing, instead of failing to reach one
 # at every evaluation. It does log "Error refreshing DNS targets" every 30s then (Docker's DNS
 # answers an unknown name with an error, also as "alertmanager."); that's harmless. With your
-# own Alertmanager, use static_configs with its address.
+# own Alertmanager, use static_configs with its address (also in the scrape job below).
 alerting:
   # External labels go out with every alert too; the link is already an annotation, and as a
   # label a changed URL would make every firing alert a new one in Alertmanager.
@@ -37,3 +38,11 @@ scrape_configs:
   - job_name: pulsewatch
     static_configs:
       - targets: ["pulsewatch:8080"]
+  # Alertmanager's own metrics, for the alerts about alerts that can't be delivered. Found by the
+  # same DNS name as under alerting:, so without the alerts profile this job has no target and
+  # those alerts stay quiet (static_configs would make a missing Alertmanager an alert).
+  - job_name: alertmanager
+    dns_sd_configs:
+      - names: [alertmanager]
+        type: A
+        port: 9093

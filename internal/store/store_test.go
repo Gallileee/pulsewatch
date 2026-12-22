@@ -199,7 +199,7 @@ func TestSaveAndLoad(t *testing.T) {
 	r := res(t0, check.Degraded, 250)
 	r.CertExpiry = &expiry
 	s.Record(r)
-	s.SaveIncident(incident.Incident{ID: "web-1", TargetID: "web", Started: t0, Cause: "x"})
+	s.SaveIncident(incident.Incident{ID: "web-1", TargetID: "web", Started: t0, Cause: "EOF"})
 	if err := s.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -214,12 +214,28 @@ func TestSaveAndLoad(t *testing.T) {
 	if u, n := loaded.Uptime("web", time.Hour, t0); u != 1 || n != 1 {
 		t.Errorf("uptime %v %d", u, n)
 	}
-	if open, ok := loaded.OpenIncident("web"); !ok || open.Cause != "x" {
+	if open, ok := loaded.OpenIncident("web"); !ok || open.Cause != "EOF" {
 		t.Errorf("incident %+v", open)
 	}
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	if len(entries) != 1 {
 		t.Errorf("left %d files behind", len(entries))
+	}
+}
+
+// A server shows the last check of the file until the first new one: it's cleaned as well.
+func TestLoadCleansTheLastCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	old := `{"version":1,"series":{"web":{"last":{"target":"web","at":"2026-12-22T01:20:00Z","status":"down","message":"Get \"http://a/?token=S3CRET\": EOF"}}}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last, _ := loaded.Last("web"); last.Message != "EOF" {
+		t.Errorf("%q", last.Message)
 	}
 }
 

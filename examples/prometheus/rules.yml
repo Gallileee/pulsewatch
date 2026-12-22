@@ -133,3 +133,50 @@ groups:
           description: >-
             There has been no up{job="pulsewatch"} series for 5 minutes: the scrape job was
             removed or renamed, so nothing watches the targets.
+
+      # The way the alerts themselves travel. Prometheus scrapes Alertmanager (job
+      # "alertmanager" in ../prometheus.yml); without one, as in plain docker compose up,
+      # neither of these can fire.
+      #
+      # Alertmanager retries a notification until group_interval is over (5 minutes in
+      # ../alertmanager/alertmanager.yml) and only then counts it as failed. That goes for every
+      # answer of a mail server, a refused password too; a 4xx from a webhook isn't retried and
+      # counts at once (Alertmanager 0.35.1, notify/email and notify/util.go). So one failure
+      # already means somebody wasn't told. While the channel stays broken, each group_interval
+      # adds a failure; the 15 minutes keep the alert firing in between, and it resolves
+      # 15 minutes after the last one. contextCanceled is a notification cut off by a reload or
+      # a stop of Alertmanager, which sends it again. This alert goes out through the same Alertmanager: a
+      # receiver's other channels carry it, the broken one can't (see the runbook).
+      - alert: PulsewatchNotificationsFailing
+        expr: sum by (integration) (increase(alertmanager_notifications_failed_total{job="alertmanager",reason!="contextCanceled"}[15m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Alertmanager can't deliver alerts by {{ $labels.integration }}"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchnotificationsfailing
+          description: >-
+            Alertmanager gave up on at least one {{ $labels.integration }} notification in the
+            last 15 minutes, so somebody may not know about an alert. Look at
+            Alertmanager's own list of alerts, and at its log for the reason.
+
+      # None of the Alertmanagers seen in the last hour answers its scrape. Counting those seen
+      # rather than up == 0 also covers one that has vanished from service discovery (a stopped
+      # container whose DNS name is gone has no up series at all). By job, so a recreated
+      # container with a new address isn't an old one that is down.
+      # Prometheus can't hand this alert to anybody: it shows on Prometheus's own Alerts page.
+      - alert: PulsewatchAlertmanagerDown
+        expr: |
+          count by (job) (last_over_time(up{job="alertmanager"}[1h]))
+          unless on(job) up{job="alertmanager"} == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus can't reach Alertmanager"
+          status_page: "{{ with $externalLabels.status_page }}{{ . }}{{ end }}"
+          runbook_url: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchalertmanagerdown
+          description: >-
+            No Alertmanager (job {{ $labels.job }}) has answered a scrape for 5 minutes, so no
+            alert is delivered to anybody, this one included.
