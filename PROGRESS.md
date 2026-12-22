@@ -1,5 +1,49 @@
 # Progress log
 
+## 2026-12-22: alerts arrive as emails (Mailpit); the web server starts before the checks
+
+Why: next steps 1 and 2 of the 2026-12-19 entry. The templates were only ever rendered by
+amtool, never delivered, and a target on Pulsewatch's own `/healthz` failed its first check.
+Plan: docs/plans/2026-12-22-alert-email-delivery.md.
+
+Done:
+- Compose `alerts` profile: `mailpit` (`axllent/mailpit:v1.35.1`, inbox on 127.0.0.1:8025,
+  relays nothing). Both receivers of alertmanager.yml have an `email_configs` with
+  `pulsewatch.title` and `pulsewatch.body`; the mail server is set once under `global:`, with
+  a real one (STARTTLS, login, password file) commented out below it.
+- `examples/alertmanager/secrets/`: mounted into Alertmanager, git-ignored, in .dockerignore.
+- `alertmanager-smoke.sh on` reads the firing email through Mailpit's API and compares sender,
+  recipient, subject and the whole body; then starts a listener on the closed port (in
+  Pulsewatch's network) and does the same with the resolved email; and requires that Self never
+  failed a check. Deadlines, no fixed sleeps; a timeout prints the inbox and the logs. CI runs
+  the repo's alertmanager.yml with `group_interval` 30s instead of 5m.
+- `cmd/pulsewatch`: `listenAndRun` binds the address first, then serves, then runs the monitor.
+  A taken port is an error before any check, alert or save. SIGHUP is handled before the first
+  answer. `-once` never listens.
+- Tests: `main_test.go` (taken port, `-once` with a taken port, first check of itself up +
+  reload + stop saves and frees the port); `TestAlertmanagerReceivers` and
+  `TestComposeAlertmanager` cover the emails, Mailpit and the lack of credentials;
+  alertmanager-test.sh checks the real mail server block uncommented.
+- docs/alerts.md said Pulsewatch logs every check; it logs those that aren't up.
+
+Verified (Windows, Go 1.27.4, Docker Desktop):
+- `go vet ./...`, `gofmt -l .` clean; `go test -count=1 ./...` all 11 packages pass. Mutation
+  check 10/10 killed.
+- Old and new binary with a Self target, 25 starts each: the first check failed 25 times
+  before, 0 times now.
+- The smoke script against the local stack (own ports): both emails as expected. Its failure
+  paths: a wrong expected text prints the diff, a deadline prints the inbox and logs.
+- The commented-out mail server block against a second Mailpit that requires STARTTLS and a
+  login (test CA): delivered; with a wrong password Alertmanager logs `535 ... credentials
+  invalid` and nothing arrives.
+
+Not verified: a public mail provider.
+
+Next steps:
+1. Release the Unreleased section as v0.9.0, once the owner says so.
+2. Alertmanager watched by Prometheus (its own scrape job and a rule for failed
+   notifications), so a broken mail server is itself an alert.
+
 ## 2026-12-19: a runbook link on every alert
 
 Why: next step 1 of the 2026-12-14 entry. An alert said what broke and linked to the status

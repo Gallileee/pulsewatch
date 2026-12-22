@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -133,23 +134,8 @@ func run() error {
 	if *once {
 		return runOnce(r.mon, r.dispatcher, st, r.site, cfg.DataFile, *siteDir, log)
 	}
-	server := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           r.site.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-	}
-
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	serverErr := make(chan error, 1)
-	go func() {
-		log.Info("status page", "address", "http://"+displayAddr(cfg.Listen), "targets", len(cfg.Targets))
-		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			serverErr <- err
-		}
-		close(serverErr)
-	}()
 	// SIGHUP reloads the config file (the demo's config isn't a file).
 	var reloads <-chan os.Signal
 	if !*demoMode {
@@ -164,19 +150,44 @@ func run() error {
 		}
 		return next, err
 	}
+	return listenAndRun(ctx, r, reloads, load)
+}
+
+// listenAndRun serves the status page and runs the monitor until ctx is done, then saves the
+// history. The address is bound before the first check: a target may be Pulsewatch's own
+// /healthz, and when the port is taken (by another Pulsewatch, say) it returns the error
+// without having checked, alerted or saved anything.
+func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load func() (*config.Config, error)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// A reload keeps the address and the data file, but replaces r.cfg: read them once, here.
+	address, dataFile, log := r.cfg.Listen, r.cfg.DataFile, r.log
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return fmt.Errorf("web server: %w", err)
+	}
+	log.Info("status page", "address", "http://"+displayAddr(address), "targets", len(r.cfg.Targets))
+	server := &http.Server{
+		Handler:           r.site.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	// Connections are already queued by the listener, so one that comes before Serve runs waits.
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- server.Serve(listener) }()
 	monitorDone := make(chan struct{})
 	go func() {
 		r.serve(ctx, reloads, load)
 		close(monitorDone)
 	}()
-	if cfg.DataFile != "" {
-		go saveLoop(ctx, st, cfg.DataFile, log)
+	if dataFile != "" {
+		go saveLoop(ctx, r.store, dataFile, log)
 	}
 
 	select {
 	case <-ctx.Done():
 		log.Info("stopping")
-	case err := <-serverErr:
+	case err := <-serverErr: // only Shutdown, below, ends Serve without an error
 		cancel()
 		<-monitorDone
 		return fmt.Errorf("web server: %w", err)
@@ -186,8 +197,8 @@ func run() error {
 	_ = server.Shutdown(shutdown) // the event streams end when their requests' contexts do
 	<-monitorDone
 	r.dispatcher.Wait()
-	if cfg.DataFile != "" {
-		if err := st.Save(cfg.DataFile); err != nil {
+	if dataFile != "" {
+		if err := r.store.Save(dataFile); err != nil {
 			return fmt.Errorf("saving the history: %w", err)
 		}
 	}

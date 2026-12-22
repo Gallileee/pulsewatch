@@ -4,3 +4,4 @@ bin
 *.md
 pulsewatch-data.json*
 .env
+examples/alertmanager/secrets

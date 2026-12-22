@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Gallileee/pulsewatch/internal/check"
+	"github.com/Gallileee/pulsewatch/internal/clock"
+	"github.com/Gallileee/pulsewatch/internal/config"
+	"github.com/Gallileee/pulsewatch/internal/store"
+)
+
+// takenPort listens on a free port of 127.0.0.1 until the test ends.
+func takenPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	return ln.Addr().String()
+}
+
+// freePort returns an address nothing listens on (any more).
+func freePort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// countingTarget is a service that counts the requests it gets.
+func countingTarget(t *testing.T) (string, *atomic.Int64) {
+	t.Helper()
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(srv.Close)
+	return srv.URL, &hits
+}
+
+// runWith calls run with command line arguments.
+func runWith(t *testing.T, args ...string) error {
+	t.Helper()
+	oldArgs, oldFlags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = oldArgs, oldFlags })
+	os.Args = append([]string{"pulsewatch"}, args...)
+	flag.CommandLine = flag.NewFlagSet("pulsewatch", flag.ContinueOnError)
+	return run()
+}
+
+// configFile writes a config with one target and a history file, and returns both paths.
+func configFile(t *testing.T, listen, target string) (configPath, history string) {
+	t.Helper()
+	dir := t.TempDir()
+	configPath, history = filepath.Join(dir, "pulsewatch.yaml"), filepath.Join(dir, "history.json")
+	yaml := fmt.Sprintf("listen: %q\ndata_file: %q\ntargets: [{name: API, url: %q}]\n", listen, filepath.ToSlash(history), target)
+	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return configPath, history
+}
+
+// When the port is taken (a second Pulsewatch, say), Pulsewatch ends with an error before it
+// checks anything, so it can't send alerts or write over the history of the first one.
+func TestATakenPortStopsPulsewatchBeforeTheFirstCheck(t *testing.T) {
+	url, hits := countingTarget(t)
+	addr := takenPort(t)
+	configPath, history := configFile(t, addr, url)
+	err := runWith(t, "-config", configPath)
+	if err == nil || !strings.Contains(err.Error(), "web server") || !strings.Contains(err.Error(), addr) {
+		t.Errorf("error %v, want one about the web server on %s", err, addr)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("%d checks were made", n)
+	}
+	if _, err := os.Stat(history); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the history was written (%v)", err)
+	}
+}
+
+// -once (the scheduled status page) has no web server, so a taken port is no problem.
+func TestOnceDoesNotListen(t *testing.T) {
+	url, hits := countingTarget(t)
+	configPath, history := configFile(t, takenPort(t), url)
+	site := filepath.Join(t.TempDir(), "site")
+	if err := runWith(t, "-once", "-config", configPath, "-site", site); err != nil {
+		t.Fatal(err)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("%d checks, want 1", n)
+	}
+	for _, f := range []string{history, filepath.Join(site, "index.html")} {
+		if _, err := os.Stat(f); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A target on Pulsewatch's own /healthz is up from its first check; a reload works while
+// serving; cancelling stops the server and saves the history.
+func TestServeAnswersItsOwnFirstCheck(t *testing.T) {
+	addr := freePort(t)
+	history := filepath.Join(t.TempDir(), "history.json")
+	self := func(title string) *config.Config {
+		return parse(t, fmt.Sprintf("title: %s\nlisten: %q\ndata_file: %q\ntargets: [{name: Self, url: \"http://%s/healthz\", interval: 1h}]\n",
+			title, addr, filepath.ToSlash(history), addr))
+	}
+	var log lockedBuffer
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+	st := store.New()
+	r, err := newRunner(self("Before"), st, "test", clock.Real{}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reloads := make(chan os.Signal)
+	done := make(chan error, 1)
+	go func() {
+		done <- listenAndRun(ctx, r, reloads, func() (*config.Config, error) { return self("After"), nil })
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if last, ok := st.Last("self"); ok {
+			if last.Status != check.Up {
+				t.Errorf("the first check is %s: %s", last.Status, last.Message)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no check of Self:\n%s", log.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	reloads <- syscall.SIGHUP
+	waitFor(t, &log, "config reloaded")
+	resp, err := http.Get("http://" + addr + "/api/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct{ Title string }
+	err = json.NewDecoder(resp.Body).Decode(&status)
+	resp.Body.Close()
+	if err != nil || status.Title != "After" {
+		t.Errorf("title after the reload: %q (%v)", status.Title, err)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("stopping: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("it didn't stop")
+	}
+	if _, err := os.Stat(history); err != nil {
+		t.Errorf("the history wasn't saved: %v", err)
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("the port is still taken after the stop: %v", err)
+	}
+	ln.Close()
+}

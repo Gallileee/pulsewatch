@@ -7,12 +7,16 @@
 #   alertmanager-smoke.sh on    after `docker compose --profile alerts up`: Prometheus found
 #                               Alertmanager, the CI config's "Closed port" target's real
 #                               PulsewatchTargetDown (for: 5m) reached it and was delivered to
-#                               the "critical" receiver, printed by webhook-log with its
-#                               description and its links to the status page and the runbook.
+#                               the "critical" receiver: printed by webhook-log, and as an
+#                               email that Mailpit received, with exactly the expected subject
+#                               and body (description, status page and runbook links). Then
+#                               the port is opened, and the resolved email has to arrive too.
+#                               Self (Pulsewatch's own /healthz) never failed a check.
 set -euo pipefail
 
 prometheus=http://localhost:9090
 alertmanager=http://localhost:9093
+mailpit=http://localhost:8025
 compose=(docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml --profile alerts)
 
 # metric <name>: the sum of a metric of Prometheus's own /metrics (0 if it has no series).
@@ -44,12 +48,33 @@ on)
         echo "Prometheus alertmanagers: $(curl -fsS "$prometheus/api/v1/alertmanagers")"
         echo "Prometheus alerts: $(curl -fsS "$prometheus/api/v1/alerts")"
         echo "Alertmanager alerts: $(curl -fsS "$alertmanager/api/v2/alerts" || true)"
-        "${compose[@]}" logs alertmanager webhook-log
+        echo "Inbox: $(curl -fsS "$mailpit/api/v1/messages" | jq -c '[.messages[] | {Created, Subject, To}]' || true)"
+        "${compose[@]}" logs alertmanager webhook-log mailpit
         exit 1
       fi
       sleep 10
     done
     echo "ok: $2"
+  }
+  # email_id <subject>: the ID of the newest email with exactly this subject, if there is one.
+  email_id() {
+    curl -fsS "$mailpit/api/v1/messages?limit=200" | jq -r --arg s "$1" 'first(.messages[] | select(.Subject == $s) | .ID) // empty'
+  }
+  # check_email <subject>: waits for that email and compares it with the text on stdin: sender,
+  # recipient and the plain text, each time in it replaced by <time>. It must have no HTML.
+  check_email() {
+    local subject=$1 want got
+    want=$(cat)
+    wait_for '[ -n "$(email_id "'"$subject"'")" ]' "email in the inbox: $subject"
+    got=$(curl -fsS "$mailpit/api/v1/message/$(email_id "$subject")" | jq -r '
+      "From: \(.From.Address)", "To: \([.To[].Address] | join(", "))", "HTML: \(.HTML | length) bytes", "",
+      (.Text | gsub("\r"; "") | gsub("[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC"; "<time>") | rtrimstr("\n"))')
+    if [ "$got" != "$want" ]; then
+      echo "the email \"$subject\" isn't as expected:"
+      diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") || true
+      exit 1
+    fi
+    printf 'ok: its text is as expected:\n%s\n' "$got"
   }
   wait_for '[ "$(alertmanagers)" -eq 1 ]' "Prometheus found Alertmanager"
   wait_for 'curl -fsS "$alertmanager/api/v2/alerts" | jq -e '"'"'any(.[]; .labels.alertname == "PulsewatchTargetDown" and .labels.name == "Closed port" and .status.state == "active")'"'"' >/dev/null' \
@@ -65,6 +90,47 @@ on)
     "webhook-log printed the status page link"
   wait_for '"${compose[@]}" logs --no-log-prefix webhook-log | grep -qx "  runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown"' \
     "webhook-log printed the runbook link"
+  check_email "FIRING (critical): Closed port is down" <<'EOT'
+From: pulsewatch@example.com
+To: oncall@example.com
+HTML: 0 bytes
+
+FIRING (critical): Closed port is down
+Target: Closed port (closed-port)
+Since <time>
+The latest checks of Closed port (target closed-port, http) have failed for 5 minutes, outside any maintenance window.
+Status page: http://localhost:8080#target-closed-port
+Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
+EOT
+
+  # Something answers on the closed port now: webhook-log.py on port 9 of Pulsewatch's own
+  # network. Next check (10s), scrape (30s), rule evaluation (30s), then group_interval (30s in
+  # CI): about 2 minutes.
+  image=$(docker inspect -f '{{.Config.Image}}' "$("${compose[@]}" ps -q webhook-log)")
+  opened=$(docker run -d --network "container:$("${compose[@]}" ps -q pulsewatch)" \
+    -v "$PWD/examples/alertmanager/webhook-log.py:/webhook-log.py:ro" "$image" python /webhook-log.py 9)
+  trap 'docker rm -f "$opened" >/dev/null' EXIT
+  deadline=$((SECONDS + 300))
+  check_email "RESOLVED (critical): Closed port is down" <<'EOT'
+From: pulsewatch@example.com
+To: oncall@example.com
+HTML: 0 bytes
+
+RESOLVED (critical): Closed port is down
+Target: Closed port (closed-port)
+From <time> to <time>
+The latest checks of Closed port (target closed-port, http) have failed for 5 minutes, outside any maintenance window.
+Status page: http://localhost:8080#target-closed-port
+Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
+EOT
+
+  # Pulsewatch logs every check that isn't up. Its web server listens before the first check, so
+  # not even the first one of its own /healthz may fail.
+  if "${compose[@]}" logs --no-log-prefix pulsewatch | grep 'msg=check target=self '; then
+    echo "a check of Pulsewatch's own /healthz failed"
+    exit 1
+  fi
+  echo "ok: Self never failed a check"
   "${compose[@]}" logs --no-log-prefix webhook-log
   sent=$(metric prometheus_notifications_sent_total)
   errors=$(metric prometheus_notifications_errors_total)

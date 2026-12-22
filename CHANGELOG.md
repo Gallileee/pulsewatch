@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Alerts as emails in Compose:** the `alerts` profile also starts
+  [Mailpit](https://mailpit.axllent.org/) (inbox on http://localhost:8025, 127.0.0.1 only), and
+  both Alertmanager receivers email it, using the repo's templates. Mailpit delivers nothing
+  outside and needs no credentials; plain `docker compose up` still sends nothing. For your own
+  mail server, change the `global:` block of `alertmanager.yml` and put the password in
+  `examples/alertmanager/secrets/`, which is mounted into the container, git-ignored and kept
+  out of the image build. CI reads the delivered emails of a real alert, firing and resolved,
+  and compares subject and body (runbook link included) with the expected text.
+- **The web server listens before the first check:** a target on Pulsewatch's own `/healthz`
+  no longer fails its first check, and a port that is already taken ends Pulsewatch before it
+  checks a target, sends an alert or writes the history. `-once` still doesn't listen.
 - **A runbook for every alert:** [docs/alerts.md](docs/alerts.md) has a section per alert
   rule saying what it means, what to check first and how to fix it, and every rule links to
   its section with a new `runbook_url` annotation. The message template prints it as
