@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.9.0 — Alerts that arrive, with a runbook (2026-12-22)
 
 - **Alerts as emails in Compose:** the `alerts` profile also starts
   [Mailpit](https://mailpit.axllent.org/) (inbox on http://localhost:8025, 127.0.0.1 only), and
