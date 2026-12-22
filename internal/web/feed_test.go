@@ -167,6 +167,30 @@ func TestFeedIsStable(t *testing.T) {
 	}
 }
 
+// Correcting a window's title, note, targets or end, or renaming a target, isn't news: a reader
+// doesn't see its entries again. Two windows that start together stay two.
+func TestFeedKeepsIdsWhenTheConfigIsEdited(t *testing.T) {
+	ids := func(targets []config.Target, windows ...config.Maintenance) (out []string) {
+		for _, e := range parseFeed(t, Feed("Acme", "https://status.test", targets, windows, fixture(), now)).Entries {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	other := mw("Network", -3*time.Hour, -time.Hour, "web")
+	before := ids(targets, mw("Databse upgrade", -3*time.Hour, -2*time.Hour, "api"), other)
+	if len(before) != 7 {
+		t.Fatalf("%d entries", len(before))
+	}
+	edited := mw("Database upgrade", -3*time.Hour, -90*time.Minute, "public-api")
+	edited.Note = "Done."
+	after := ids([]config.Target{{ID: "public-api", Name: "Public API"}, targets[0]}, edited, other)
+	slices.Sort(before)
+	slices.Sort(after)
+	if !slices.Equal(before, after) {
+		t.Errorf("ids before\n%q\nafter\n%q", before, after)
+	}
+}
+
 func TestFeedEscapesAndLimits(t *testing.T) {
 	st := store.New()
 	nasty := "<script>alert(1)</script> & \"quotes\" ]]> \x00\x0b\xff ž 🔧"
@@ -177,7 +201,7 @@ func TestFeedEscapesAndLimits(t *testing.T) {
 	}
 	w := mw(nasty, -2*time.Hour, -time.Hour)
 	w.Note = strings.Repeat("long ", 5000)
-	data := Feed(nasty, "", targets, []config.Maintenance{w, w}, st, now)
+	data := Feed(nasty, "", targets, []config.Maintenance{w}, st, now)
 	f := parseFeed(t, data)
 	if len(f.Entries) != FeedEntries || f.Entries[0].Title[:21] != "Maintenance completed" {
 		t.Errorf("%d entries, first %q", len(f.Entries), f.Entries[0].Title)

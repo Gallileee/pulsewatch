@@ -76,7 +76,9 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   calendar. It has the 50 newest entries. A recovery is dated to the first good check, an outage
   to the first failed one, so its entry appears a check or so after its time. Set `public_url`:
   the links and the entries' ids are made from it (without it the links are relative), so
-  changing it later makes readers show the entries as new once.
+  changing it later makes readers show the entries as new once. A maintenance entry is known
+  by the window's start: correcting its title, note, targets or end doesn't make it new, a
+  different start does.
 - **Alerts** go out when an incident opens or is resolved:
   - **Formats:** a Discord or Slack message, the whole incident as JSON to any webhook, or an
     email.
@@ -191,7 +193,7 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
 title: Gallileee status
 listen: ":8080"
 data_file: pulsewatch-data.json   # leave out to keep the history in memory only
-public_url: https://status.example.com   # linked from alerts and the incident feed
+public_url: https://status.example.com   # the page's address (no query, # or file name), linked from alerts and the feed
 incidents:
   failures_to_open: 2
   successes_to_resolve: 2

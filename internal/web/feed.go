@@ -73,15 +73,9 @@ func Feed(title, publicURL string, targets []config.Target, windows []config.Mai
 		names[t.ID] = t.Name
 	}
 	var entries []atomEntry
-	seen := map[string]bool{}
 	add := func(id, link, title, text string, at time.Time) {
-		id = feedID(base, id)
-		if seen[id] {
-			return // the same window twice in the config
-		}
-		seen[id] = true
 		stamp := at.UTC().Format(time.RFC3339)
-		entries = append(entries, atomEntry{ID: id, Title: clip(title, feedTitleMax), Published: stamp, Updated: stamp,
+		entries = append(entries, atomEntry{ID: feedID(base, id), Title: clip(title, feedTitleMax), Published: stamp, Updated: stamp,
 			Link: atomLink{"alternate", "text/html", link}, Content: atomText{"text", clip(text, feedTextMax)}, at: at})
 	}
 	clock := func(t time.Time) string { return t.UTC().Format("2 Jan 2006, 15:04 UTC") }
@@ -104,9 +98,17 @@ func Feed(title, publicURL string, targets []config.Target, windows []config.Mai
 		add("incident/"+inc.ID+"/start", link, "Down: "+inc.TargetName,
 			fmt.Sprintf("%s\nDown since %s.", inc.Cause, clock(inc.Started)), inc.Started)
 	}
+	starts := map[int64]int{}
 	for _, w := range windows {
 		start, end := w.Start.Time, w.End.Time
-		if w.Repeat != "" || now.Before(start) || now.Sub(end) > DaysShown*24*time.Hour {
+		if w.Repeat != "" {
+			continue
+		}
+		// A window is known by its start, and by its place in the config among those with the same
+		// one: its title, targets and end may be corrected later, and that isn't news.
+		id := fmt.Sprintf("maintenance/%d/%d", start.Unix(), starts[start.Unix()])
+		starts[start.Unix()]++
+		if now.Before(start) || now.Sub(end) > DaysShown*24*time.Hour {
 			continue
 		}
 		covered := "all services"
@@ -121,7 +123,6 @@ func Feed(title, publicURL string, targets []config.Target, windows []config.Mai
 		if w.Note != "" {
 			text += "\n" + w.Note
 		}
-		id := fmt.Sprintf("maintenance/%d/%q/%q", start.Unix(), w.TargetIDs, w.Title)
 		if !now.Before(end) {
 			add(id+"/end", home, "Maintenance completed: "+w.Title, text, end)
 		}
