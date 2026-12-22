@@ -37,7 +37,9 @@ Done, the compose CI job. Before, in its last 4 runs: 423 to 482 s. Where it wen
 - `alertmanager-smoke.sh off` now has an alert firing without an Alertmanager. That showed
   that Prometheus counts such an alert as dropped; the check for 0 dropped only passed because
   nothing had fired yet. It now requires 0 errors.
-- After: measured in the pull request.
+- After: 256 s in the first run, 90 s of which are the new checks (mail server and
+  Alertmanager stopped). 52 s of the rest was Prometheus's `--rules.alert.resend-delay` (a
+  minute) before the firing alert went to the Alertmanager it had just found: 5 s in CI now.
 
 Next steps:
 1. A dead man's switch: an always-firing alert to an outside service that reports its absence,
