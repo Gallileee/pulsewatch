@@ -335,7 +335,7 @@ Prometheus therefore scrapes Alertmanager too, and two rules watch the way out:
 
 | Alert | Fires when | Who is told |
 | --- | --- | --- |
-| `PulsewatchNotificationsFailing` | Alertmanager gave up on a notification, after retrying for `group_interval` (5 minutes) | The receiver's other channels. In the example the webhook reports a broken email, and the other way round. |
+| `PulsewatchNotificationsFailing` | Alertmanager gave up on a notification: after retrying for `group_interval` (5 minutes), or at once for a 4xx from a webhook | The receiver's other channels. In the example the webhook reports a broken email, and the other way round. |
 | `PulsewatchAlertmanagerDown` | no Alertmanager has answered for 5 minutes, though one did in the last hour | Nobody: Alertmanager sends the messages. It shows on Prometheus's Alerts page. |
 
 **If the broken channel is your only one, no message about it can reach you**: the alert is
@@ -502,6 +502,9 @@ show is on every rule, every rule links to the status page). The workflow itself
   somewhere else, or point an outside check at `/healthz`, which fails when checks stop. On GitHub Actions, a failed run
   shows on the Actions tab, and the page's "Updated" time stops moving.
 - Uptime counts whole hours, so "24 hours" may include up to one more hour. Days are in UTC.
+- The history is saved every minute. A Pulsewatch killed (`kill -9`, a power cut) within a minute
+  of an outage opening forgets that incident; after the restart the same outage opens as a new
+  one, a second entry for readers of the feed. A normal stop saves first.
 - The incident feed is one for the whole page, not per target, and doesn't announce maintenance
   ahead of time (the calendar does). A maintenance window removed from the config leaves it.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).

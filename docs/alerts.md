@@ -127,8 +127,9 @@ http://localhost:9090/targets. The rules expect the job to be named `pulsewatch`
 
 **Means:** Alertmanager gave up on at least one notification in the last 15 minutes. The
 summary names the kind of channel (`email`, `webhook`, `slack`, ...). It retries for a
-`group_interval` first (5 minutes in the example), so this is not a hiccup, and an alert may be
-firing that nobody was told about.
+`group_interval` first (5 minutes in the example), a mail server that refuses the password
+included; only an error it takes for final, such as a 4xx from a webhook, counts at once. So
+this is not a hiccup, and an alert may be firing that nobody was told about.
 
 **Who gets this alert:** it goes out through the same Alertmanager, to the `critical` receiver.
 That receiver's *other* channels deliver it (in the example, the webhook when the email is

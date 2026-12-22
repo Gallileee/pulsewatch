@@ -139,8 +139,9 @@ groups:
       # neither of these can fire.
       #
       # Alertmanager retries a notification until group_interval is over (5 minutes in
-      # ../alertmanager/alertmanager.yml) and only then counts it as failed; an error that a
-      # retry can't fix (a refused password, a 4xx from a webhook) counts at once. So one failure
+      # ../alertmanager/alertmanager.yml) and only then counts it as failed. That goes for every
+      # answer of a mail server, a refused password too; a 4xx from a webhook isn't retried and
+      # counts at once (Alertmanager 0.35.1, notify/email and notify/util.go). So one failure
       # already means somebody wasn't told. While the channel stays broken, each group_interval
       # adds a failure; the 15 minutes keep the alert firing in between, and it resolves
       # 15 minutes after the last one. contextCanceled is a notification cut off by a reload or
