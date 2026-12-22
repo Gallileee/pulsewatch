@@ -26,7 +26,7 @@ mapfile -t exprs < <(jq -r '
   | .[]' "$dashboard")
 [ "${#exprs[@]}" -ge 8 ] || { echo "only ${#exprs[@]} queries in $dashboard"; exit 1; }
 
-# rate(...[15m]) needs two scrapes (30s apart) after the checks have run; wait for all queries.
+# rate(...[15m]) needs two scrapes (5s apart in CI) after the checks have run; wait for all queries.
 deadline=$((SECONDS + 240))
 while :; do
   missing=()
@@ -41,6 +41,6 @@ while :; do
     printf 'no data for: %s\n' "${missing[@]}"
     exit 1
   fi
-  sleep 10
+  sleep 2
 done
 echo "all ${#exprs[@]} dashboard queries return data"

@@ -453,12 +453,15 @@ CI runs those on Linux (with `-race`) and Windows. It also builds the Docker ima
 smoke test of the demo inside it, and starts the Compose stack to check that every query of
 the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard)
 and that Prometheus evaluates the alert rules; then it adds the `alerts` profile and waits
-for the closed port target's PulsewatchTargetDown (the real rule, 5 minutes) to reach
+for the closed port target's PulsewatchTargetDown to reach
 Alertmanager, the `critical` webhook and the Mailpit inbox, where the email's subject and whole
 body (runbook link included) are compared with the expected text. Then it opens the port and
 does the same with the resolved email. Last, it stops the mail server and waits for
 PulsewatchNotificationsFailing at the webhook, and stops Alertmanager and waits for
-PulsewatchAlertmanagerDown in Prometheus. A separate job runs `promtool check config` and the
+PulsewatchAlertmanagerDown in Prometheus. That job runs the example configs with shorter times
+(`.github/scripts/ci-config.sh`: scrapes every 5 seconds, alerts pending for 20 seconds) and
+nothing else changed; the real times are tested by the rules' unit tests, which fail if any
+rule waits a minute more or less. A separate job runs `promtool check config` and the
 rules' unit tests with a checksum-pinned promtool, and checks the Alertmanager config with
 `amtool` from the matching release (also with the example mail server and chat receiver uncommented):
 the message templates rendered for sample firing and resolved notifications

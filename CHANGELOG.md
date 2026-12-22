@@ -17,6 +17,9 @@
   Pulsewatch already keeps (the data file is unchanged) and also written by `-once -site`. Ids
   stay the same from run to run, an unchanged feed is answered with `304`, and it holds the 50
   newest entries. Set `public_url` for absolute links.
+- The compose CI job no longer waits for real alert times, a fixed two minutes for the
+  screenshot or a browser download: it runs the example configs with shorter times, and
+  promtool keeps testing the real ones.
 
 ## v0.9.0 — Alerts that arrive, with a runbook (2026-12-22)
 

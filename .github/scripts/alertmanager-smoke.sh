@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Checks the Compose stack's Prometheus with and without the "alerts" profile:
 #   alertmanager-smoke.sh off   plain `docker compose up`: Prometheus looked Alertmanager up,
-#                               found none, and neither failed nor dropped a notification.
+#                               found none, and a firing alert is no error: there's nowhere to
+#                               send it.
 #                               (The lookups themselves fail: Docker's DNS answers the unknown
-#                               name with errors, which Prometheus logs every 30s.)
+#                               name with errors, which Prometheus logs at each lookup.)
 #   alertmanager-smoke.sh on    after `docker compose --profile alerts up`: Prometheus found
 #                               Alertmanager, the CI config's "Closed port" target's real
-#                               PulsewatchTargetDown (for: 5m) reached it and was delivered to
+#                               PulsewatchTargetDown reached it and was delivered to
 #                               the "critical" receiver: printed by webhook-log, and as an
 #                               email that Mailpit received, with exactly the expected subject
 #                               and body (description, status page and runbook links). Then
@@ -43,7 +44,7 @@ wait_for() {
       "${compose[@]}" logs alertmanager webhook-log mailpit
       exit 1
     fi
-    sleep 10
+    sleep 2
   done
   echo "ok: $2"
 }
@@ -84,7 +85,10 @@ delivery() {
 
 case "${1:-}" in
 off)
-  # DNS service discovery runs at start-up and every 30s.
+  # An alert that fires is what Prometheus would send (its `for` is 20s in CI).
+  deadline=$((SECONDS + 120))
+  wait_for 'curl -fsS "$prometheus/api/v1/alerts" | jq -e '"'"'any(.data.alerts[]; .labels.alertname == "PulsewatchTargetDown" and .state == "firing")'"'"' >/dev/null' \
+    "PulsewatchTargetDown fires in Prometheus"
   lookups=$(metric prometheus_sd_dns_lookups_total)
   [ "$lookups" -gt 0 ] || { echo "Prometheus made no DNS lookup for Alertmanager"; exit 1; }
   [ "$(alertmanagers)" -eq 0 ] || { echo "Prometheus has an Alertmanager without the profile"; exit 1; }
@@ -92,7 +96,8 @@ off)
   errors=$(metric prometheus_notifications_errors_total)
   dropped=$(metric prometheus_notifications_dropped_total)
   echo "without the alerts profile: $lookups DNS lookups, $failures failed, no Alertmanager, $errors notification errors, $dropped dropped"
-  [ "$errors" -eq 0 ] && [ "$dropped" -eq 0 ] || exit 1
+  # (Prometheus counts an alert without an Alertmanager as dropped, not as an error.)
+  [ "$errors" -eq 0 ] || exit 1
   # Nor is a missing Alertmanager an alert: its scrape job has no target.
   if curl -fsS "$prometheus/api/v1/alerts" | jq -e 'any(.data.alerts[]; .labels.alertname | test("^Pulsewatch(NotificationsFailing|AlertmanagerDown)$"))' >/dev/null; then
     echo "an alert about an Alertmanager that was never there"
@@ -100,9 +105,9 @@ off)
   fi
   ;;
 on)
-  # Up to 30s until Prometheus looks the name up again, then 5 minutes of `for` from the time
-  # the rule went pending (about a minute after the stack started), then group_wait.
-  deadline=$((SECONDS + 480))
+  # The alert fires already: Prometheus looks the name up again within 5s and sends it at the
+  # next evaluation, then group_wait (10s).
+  deadline=$((SECONDS + 180))
   wait_for '[ "$(alertmanagers)" -eq 1 ]' "Prometheus found Alertmanager"
   wait_for 'curl -fsS "$alertmanager/api/v2/alerts" | jq -e '"'"'any(.[]; .labels.alertname == "PulsewatchTargetDown" and .labels.name == "Closed port" and .status.state == "active")'"'"' >/dev/null' \
     "PulsewatchTargetDown for Closed port is active in Alertmanager"
@@ -131,13 +136,12 @@ Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsew
 EOT
 
   # Something answers on the closed port now: webhook-log.py on port 9 of Pulsewatch's own
-  # network. Next check (10s), scrape (30s), rule evaluation (30s), then group_interval (30s in
-  # CI): about 2 minutes.
+  # network. Next check (10s), scrape and rule evaluation (5s each), then group_interval (10s).
   image=$(docker inspect -f '{{.Config.Image}}' "$("${compose[@]}" ps -q webhook-log)")
   opened=$(docker run -d --network "container:$("${compose[@]}" ps -q pulsewatch)" \
     -v "$PWD/examples/alertmanager/webhook-log.py:/webhook-log.py:ro" "$image" python /webhook-log.py 9)
   trap 'docker rm -f "$opened" >/dev/null' EXIT
-  deadline=$((SECONDS + 300))
+  deadline=$((SECONDS + 180))
   check_email "RESOLVED (critical): Closed port is down" <<'EOT'
 From: pulsewatch@example.com
 To: oncall@example.com
@@ -174,7 +178,7 @@ EOT
   ;;
 broken)
   # Any alert will do; this one is new, so Alertmanager emails it at once (after group_wait).
-  deadline=$((SECONDS + 480))
+  deadline=$((SECONDS + 180))
   "${compose[@]}" stop -t 1 mailpit
   curl -fsS -H 'Content-Type: application/json' "$alertmanager/api/v2/alerts" \
     -d '[{"labels": {"alertname": "SmokeTest", "severity": "critical"}, "annotations": {"summary": "Sent while the mail server is off"}}]'
@@ -187,7 +191,7 @@ broken)
   subject="FIRING (critical): Alertmanager can't deliver alerts by email"
   wait_for '[ -n "$(email_id "$subject")" ]' "so is PulsewatchNotificationsFailing"
 
-  deadline=$((SECONDS + 480))
+  deadline=$((SECONDS + 180))
   "${compose[@]}" stop -t 1 alertmanager
   wait_for 'curl -fsS "$prometheus/api/v1/alerts" | jq -e '"'"'any(.data.alerts[]; .labels.alertname == "PulsewatchAlertmanagerDown" and .state == "firing")'"'"' >/dev/null' \
     "PulsewatchAlertmanagerDown fires in Prometheus"

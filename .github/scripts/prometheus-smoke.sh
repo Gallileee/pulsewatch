@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the Compose stack's Prometheus: it loaded the alert rules from examples/prometheus
 # without errors, and the CI config's target on a closed port makes PulsewatchTargetDown
-# pending (it fires after 5 minutes) while Pulsewatch itself is scraped fine and every target's
+# pending or firing while Pulsewatch itself is scraped fine and every target's
 # checks keep coming.
 set -euo pipefail
 
@@ -13,7 +13,7 @@ loaded=$(curl -fsS "$prometheus/api/v1/rules?type=alert" | jq '[.data.groups[].r
 [ "$loaded" -eq "$want" ] || { echo "Prometheus loaded $loaded alert rules, $rules has $want"; exit 1; }
 echo "Prometheus loaded all $loaded alert rules"
 
-# Rules are evaluated every 30s; a rule's health is "unknown" until its first evaluation.
+# Rules are evaluated every 5s in CI; a rule's health is "unknown" until its first evaluation.
 deadline=$((SECONDS + 180))
 while :; do
   alerts=$(curl -fsS "$prometheus/api/v1/alerts")
@@ -25,7 +25,7 @@ while :; do
     echo "alerts: $alerts"
     exit 1
   fi
-  sleep 10
+  sleep 2
 done
 echo "every rule evaluates; PulsewatchTargetDown is $(jq -r '[.data.alerts[] | select(.labels.alertname == "PulsewatchTargetDown")][0].state' <<<"$alerts") for Closed port"
 

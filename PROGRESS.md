@@ -26,6 +26,25 @@ Done, the incident feed:
 - Run with the live status page's real history file: `-once -site` reads it and writes a valid
   feed (it has no incidents yet, so no entries).
 
+Done, the compose CI job. Before, in its last 4 runs: 423 to 482 s. Where it went:
+- 5 minutes of `for` before PulsewatchTargetDown fires, plus 30 s scrapes, evaluations and DNS
+  lookups. `ci-config.sh` now writes copies of the example configs with shorter times
+  and fails if it changed any other number of lines than expected. What it no longer waits for
+  is in the promtool tests (see the mutation check above).
+- `sleep 120` so the screenshot has something to show: it is taken last now.
+- `playwright install --with-deps`: 20 to 208 s (apt took 190 s in one run). The runner has
+  Chrome.
+- `alertmanager-smoke.sh off` now has an alert firing without an Alertmanager. That showed
+  that Prometheus counts such an alert as dropped; the check for 0 dropped only passed because
+  nothing had fired yet. It now requires 0 errors.
+- After: measured in the pull request.
+
+Next steps:
+1. A dead man's switch: an always-firing alert to an outside service that reports its absence,
+   which also covers the whole machine being down. Needs an account there (the owner's call).
+2. Announce planned maintenance in the feed when it's added to the config (needs the time it was
+   first seen in the history file).
+
 ## 2026-12-22: alerts arrive as emails (Mailpit); the web server starts before the checks
 
 Why: next steps 1 and 2 of the 2026-12-19 entry. The templates were only ever rendered by
