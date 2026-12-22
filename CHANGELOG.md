@@ -20,6 +20,9 @@
   delivery* target with which Pulsewatch reports it through its own alerts. Without the `alerts`
   profile nothing changes. CI breaks the mail server and Alertmanager for real and waits for
   both alerts.
+- **`public_url` must be the page's address only.** One with a query, a `#`, a file name such as
+  `index.html`, or a user name and password is a config error now, since links are made by
+  adding to it.
 - **An incident feed for visitors:** `incidents.atom`, linked from the status page and found by
   feed readers, has an entry when a target goes down and one when it's back, and the same for
   one-off maintenance windows, with links to the target on the page. It is made from the history
