@@ -83,7 +83,7 @@ func TestHTTPExpectBody(t *testing.T) {
 	}
 	h.ExpectBody = "healthy"
 	r := h.Check(context.Background())
-	if r.Status != Down || !strings.Contains(r.Message, `doesn't contain "healthy"`) {
+	if r.Status != Down || !strings.Contains(r.Message, "expected text is missing") {
 		t.Errorf("%+v", r)
 	}
 }
@@ -195,7 +195,7 @@ func (f fakeResolver) LookupHost(context.Context, string) ([]string, error) { re
 func TestDNS(t *testing.T) {
 	d := &DNS{ID: "dns", Host: "example.com", Timeout: time.Second, Clock: clock.NewFake(now),
 		Resolver: fakeResolver{addrs: []string{"93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"}}}
-	if r := d.Check(context.Background()); r.Status != Up || !strings.Contains(r.Message, "93.184.215.14") {
+	if r := d.Check(context.Background()); r.Status != Up || r.Message != "resolves to 2 addresses" {
 		t.Errorf("%+v", r)
 	}
 	d.ExpectAddresses = []string{"2606:2800:21f:cb07:6820:80da:AF6B:8b2c"} // same address, other spelling
@@ -203,15 +203,15 @@ func TestDNS(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 	d.ExpectAddresses = []string{"10.0.0.1"}
-	if r := d.Check(context.Background()); r.Status != Down || !strings.Contains(r.Message, "expected 10.0.0.1") {
+	if r := d.Check(context.Background()); r.Status != Down || !strings.Contains(r.Detail, "expected 10.0.0.1") {
 		t.Errorf("%+v", r)
 	}
 	d.Resolver = fakeResolver{err: &net.DNSError{Name: "example.com", Err: "no such host", IsNotFound: true}}
-	if r := d.Check(context.Background()); r.Status != Down || r.Message != "example.com: no such host" {
+	if r := d.Check(context.Background()); r.Status != Down || r.Message != "no such host" || r.Detail != "example.com: no such host" {
 		t.Errorf("%+v", r)
 	}
 	d.Resolver = fakeResolver{err: errors.New("boom")}
-	if r := d.Check(context.Background()); r.Status != Down || r.Message != "boom" {
+	if r := d.Check(context.Background()); r.Status != Down || r.Message != "request failed" {
 		t.Errorf("%+v", r)
 	}
 }

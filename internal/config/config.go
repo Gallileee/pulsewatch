@@ -469,7 +469,7 @@ func (c *Config) validate() error {
 		switch t.Type {
 		case TypeHTTP:
 			if !isHTTPURL(t.URL) {
-				add("%s: url %q isn't an http(s) URL", where, t.URL)
+				add("%s: url isn't an http(s) URL", where) // not shown: it may hold a secret
 			}
 			for _, code := range t.ExpectStatus {
 				if code < 100 || code > 599 {

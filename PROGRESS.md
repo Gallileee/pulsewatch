@@ -41,6 +41,10 @@ Done, the compose CI job. Before, in its last 4 runs: 423 to 482 s. Where it wen
   Alertmanager stopped). 52 s of the rest was Prometheus's `--rules.alert.resend-delay` (a
   minute) before the firing alert went to the Alertmanager it had just found: 5 s in CI now.
 
+After an independent test of the pull request:
+- Check messages are published only in known forms (`internal/check/public.go`): a `*url.Error`
+  had put the target's URL, token included, on the page. `store.Load` cleans old messages.
+
 Next steps:
 1. A dead man's switch: an always-firing alert to an outside service that reports its absence,
    which also covers the whole machine being down. Needs an account there (the owner's call).

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Security: a failed check published the target's whole URL.** When a server closed the
+  connection, answered something that isn't HTTP or redirected badly, the message on the status
+  page, in `status.json` and in alerts was Go's error with the URL in it, including any token in
+  its query. DNS, certificate and `expect_body` messages could name internal hosts, addresses and
+  texts. Messages now say only what went wrong, from a list of known forms (see "What the public
+  sees of a failure" in the README), and an existing history file is cleaned when it's loaded.
+  A config error no longer prints a target's URL. **If a target's URL holds a token or an
+  internal address, update, and replace the token:** it may have been published, sent to
+  alert channels, logged, or kept in a copy of the page or the history file.
 - **An alert when alerts can't be delivered:** Prometheus scrapes Alertmanager as well, and two
   new critical rules watch it. PulsewatchNotificationsFailing fires when Alertmanager gives up on
   a notification and names the kind of channel; the receiver's other channels deliver it.

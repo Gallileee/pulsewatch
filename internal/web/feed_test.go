@@ -134,9 +134,11 @@ func TestFeed(t *testing.T) {
 // nothing happened (so an unchanged feed is a 304).
 func TestFeedIsStable(t *testing.T) {
 	st := fixture()
-	before := Feed("Acme", "https://status.test", targets, windows, st, now)
 	open, _ := st.OpenIncident("api")
-	open.Checks, open.LastMessage = 30, "connection refused"
+	open.Cause = "HTTP 503 Service Unavailable" // a message as checks write it: kept by Load
+	st.SaveIncident(open)
+	before := Feed("Acme", "https://status.test", targets, windows, st, now)
+	open.Checks, open.LastMessage = 30, "dial: connect: connection refused"
 	st.SaveIncident(open)
 	if later := Feed("Acme", "https://status.test/", targets, windows, st, now.Add(20*time.Minute)); string(later) != string(before) {
 		t.Errorf("changed without news:\n%s\n%s", before, later)

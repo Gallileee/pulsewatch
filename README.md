@@ -92,6 +92,17 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     check.
   - **Secrets:** webhook URLs and SMTP passwords come from `${ENVIRONMENT_VARIABLES}`. Errors
     and logs never show them.
+- **What the public sees of a failure:** the kind of error, never where it happened. Check
+  messages are on the status page, in `status.json`, in the incident feed and in alerts, so they
+  are limited to a list of known forms: an HTTP status, `EOF`, `timed out after 10s`, `dial:
+  connect: connection refused`, `no such host`, `certificate: signed by an unknown authority`,
+  how many addresses a name resolves to. URLs (with their tokens and passwords), redirect
+  addresses, host names, IP addresses, certificate names, `expect_body` texts and what a server
+  answered are left out; an error of any other form is just `request failed`. The log of a
+  running Pulsewatch adds a `detail` with the host, address or certificate name when that is
+  what failed, but never a URL, an expected text or an answer. `-once` logs no details, since
+  a GitHub Actions log may be public. Messages in an older history file are cleaned when it's
+  loaded. Target names, maintenance titles and notes are published as you write them.
 - **History:** the last 60 checks and hourly totals for 90 days, per target. It's saved to a
   JSON file every minute and on shutdown, written to a temporary file and renamed so a crash
   can't corrupt it. A file that can't be read is moved aside, not overwritten.

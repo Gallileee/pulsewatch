@@ -14,8 +14,11 @@ link) shows the latest result, and Pulsewatch logs every check that isn't up:
 
 ```bash
 docker compose logs pulsewatch | grep 'target=<id>'
-# level=INFO msg=check target=closed-port status=down message="dial tcp 127.0.0.1:1: connection refused"
+# level=INFO msg=check target=closed-port status=down message="dial: connect: connection refused"
 ```
+
+The status page and the alerts leave out hosts and addresses. When one of those is what failed
+(a DNS name, a certificate), the log line of a running Pulsewatch has it as `detail`.
 
 ## PulsewatchTargetDown
 

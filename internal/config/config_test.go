@@ -111,7 +111,7 @@ targets:
 		"max_concurrent",
 		`alert "team": format "pager" isn't webhook, discord, slack or email`,
 		`alert "hook": url isn't an http(s) URL`,
-		`target "Web": url "ftp://example.com"`,
+		`target "Web": url isn't an http(s) URL`,
 		`target "Web": interval must be at least 5s`,
 		`target "web": another target has the same name`,
 		`target "Cert": host "https://example.com/"`,

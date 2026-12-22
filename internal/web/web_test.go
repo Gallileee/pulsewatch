@@ -41,7 +41,7 @@ func fixture() *store.Store {
 		Cause: "HTTP 503 <oops>", Checks: 2})
 	resolved := now.Add(-47 * time.Hour)
 	st.SaveIncident(incident.Incident{ID: "web-1", TargetID: "web", TargetName: "Website <b>", Started: now.Add(-48 * time.Hour),
-		Resolved: &resolved, Cause: "timed out", Checks: 5})
+		Resolved: &resolved, Cause: "timed out after 10s", Checks: 5})
 	return st
 }
 
@@ -185,7 +185,7 @@ func TestStatusJSON(t *testing.T) {
 	if p.Targets[0].Days[DaysShown-1].Date != "2026-11-21" {
 		t.Errorf("last day %s", p.Targets[0].Days[DaysShown-1].Date)
 	}
-	if len(p.Incidents) != 2 || p.Incidents[0]["duration"] != "1h 0m" || p.Incidents[0]["cause"] != "timed out" {
+	if len(p.Incidents) != 2 || p.Incidents[0]["duration"] != "1h 0m" || p.Incidents[0]["cause"] != "timed out after 10s" {
 		t.Errorf("incidents %+v", p.Incidents)
 	}
 	if rec.Header().Get("Access-Control-Allow-Origin") != "*" {

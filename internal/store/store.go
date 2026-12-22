@@ -362,10 +362,35 @@ func Load(path string) (*Store, error) {
 			s.series[id] = sr
 		}
 	}
-	s.incidents = f.Incidents
-	s.announced = f.Announced
 	for id, state := range f.Trackers {
 		s.trackers[id] = state
 	}
+	s.incidents = f.Incidents
+	s.announced = f.Announced
+	s.clean()
 	return s, nil
+}
+
+// clean makes the loaded messages publishable: versions up to v0.9.0 saved errors with the whole
+// URL in them.
+func (s *Store) clean() {
+	incident := func(i *incident.Incident) {
+		i.Cause, i.LastMessage = check.Public(i.Cause), check.Public(i.LastMessage)
+	}
+	for _, sr := range s.series {
+		if sr.Last != nil {
+			sr.Last.Message = check.Public(sr.Last.Message)
+		}
+	}
+	for i := range s.incidents {
+		incident(&s.incidents[i])
+	}
+	for _, state := range s.trackers {
+		if state.FirstFailure != nil {
+			state.FirstFailure.Message = check.Public(state.FirstFailure.Message)
+		}
+		if state.Current != nil {
+			incident(state.Current)
+		}
+	}
 }

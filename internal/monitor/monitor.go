@@ -43,6 +43,7 @@ type Monitor struct {
 	// Maintenance is the planned downtime: failures during it open no incident.
 	Maintenance []config.Maintenance
 	concurrent  chan struct{}
+	once        bool // RunOnce: no details in the log
 	// announcing lets one check at a time compare the windows with what was announced.
 	announcing sync.Mutex
 }
@@ -85,8 +86,10 @@ func (m *Monitor) Run(ctx context.Context) {
 }
 
 // RunOnce checks every target once (as many at a time as the limit allows) and returns when
-// all are done: for running from a scheduler such as cron or GitHub Actions.
+// all are done: for running from a scheduler such as cron or GitHub Actions, whose log may be
+// public, so it doesn't name hosts and addresses.
 func (m *Monitor) RunOnce(ctx context.Context) {
+	m.once = true
 	var wg sync.WaitGroup
 	for _, t := range m.Targets {
 		wg.Add(1)
@@ -138,7 +141,11 @@ func (m *Monitor) CheckOnce(ctx context.Context, t *Target) {
 	m.Metrics.Observe(r)
 	m.Metrics.SetMaintenance(t.Config.ID, planned)
 	if r.Status != check.Up && m.Log != nil {
-		m.Log.Info("check", "target", t.Config.ID, "status", r.Status, "message", r.Message)
+		line := []any{"target", t.Config.ID, "status", r.Status, "message", r.Message}
+		if r.Detail != "" && !m.once {
+			line = append(line, "detail", r.Detail)
+		}
+		m.Log.Info("check", line...)
 	}
 	if r.Status == check.Maintenance {
 		// Planned: the incident tracker doesn't see it, so a failure streak neither grows nor
