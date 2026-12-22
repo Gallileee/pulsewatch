@@ -33,11 +33,14 @@ var staticFiles embed.FS
 // Heartbeat is how often an idle event stream gets a comment, so proxies keep it open.
 var Heartbeat = 25 * time.Second
 
-// Server is the web side. Set Title, Targets and Maintenance before serving; after that, change
-// them with Update.
+// Server is the web side. Set Title, PublicURL, Targets and Maintenance before serving; after
+// that, change them with Update.
 type Server struct {
-	Title   string
-	Targets []config.Target
+	Title string
+	// PublicURL is where the page is reachable, for the links in the incident feed. Without it
+	// they're relative.
+	PublicURL string
+	Targets   []config.Target
 	// Maintenance is the planned downtime shown on the page.
 	Maintenance []config.Maintenance
 	Store       *store.Store
@@ -46,15 +49,15 @@ type Server struct {
 	Clock       clock.Clock
 	Log         *slog.Logger
 	tmpl        *template.Template
-	mu          sync.RWMutex // guards Title, Targets and Maintenance
+	mu          sync.RWMutex // guards Title, PublicURL, Targets and Maintenance
 }
 
-// Update shows a reloaded config: the title, the targets and the maintenance windows. Requests
-// being served finish with what they started with.
-func (s *Server) Update(title string, targets []config.Target, windows []config.Maintenance) {
+// Update shows a reloaded config: the title, the page's address, the targets and the
+// maintenance windows. Requests being served finish with what they started with.
+func (s *Server) Update(title, publicURL string, targets []config.Target, windows []config.Maintenance) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Title, s.Targets, s.Maintenance = title, targets, windows
+	s.Title, s.PublicURL, s.Targets, s.Maintenance = title, publicURL, targets, windows
 }
 
 // shown returns what the page shows now: the title, the targets and the maintenance windows.
@@ -77,14 +80,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /badge/{file}", s.badge)
 	mux.HandleFunc("GET /maintenance.ics", s.calendar)
+	mux.HandleFunc("GET /incidents.atom", s.incidentFeed)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	return securityHeaders(mux)
 }
 
 // WriteSite writes the status page as static files into dir: index.html, status.json,
-// maintenance.ics, the badges and the static/ assets, for hosting without Pulsewatch running
-// (GitHub Pages, any web server).
+// maintenance.ics, incidents.atom, the badges and the static/ assets, for hosting without
+// Pulsewatch running (GitHub Pages, any web server).
 func (s *Server) WriteSite(dir string) error {
 	s.parse()
 	title, targets, windows := s.shown()
@@ -105,6 +109,7 @@ func (s *Server) WriteSite(dir string) error {
 		"index.html":      html.Bytes(),
 		"status.json":     append(data, '\n'),
 		"maintenance.ics": Calendar(title, windows, targets, page.Generated),
+		"incidents.atom":  s.feed(),
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "badge"), 0o755); err != nil {
 		return err

@@ -27,6 +27,8 @@ Accepted when: well-formed XML for any target name or message; ids and bytes tha
 between runs without news; at most 50 entries; 304 for an unchanged feed; an existing data
 file works as it is.
 
+![The link to the feed, next to the incident history](../incident-feed.png)
+
 ## 3. The compose CI job
 
 Problem: 7 to 8 minutes. Accepted when it is clearly shorter with every check kept, with

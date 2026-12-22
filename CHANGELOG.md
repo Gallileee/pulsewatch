@@ -11,6 +11,12 @@
   delivery* target with which Pulsewatch reports it through its own alerts. Without the `alerts`
   profile nothing changes. CI breaks the mail server and Alertmanager for real and waits for
   both alerts.
+- **An incident feed for visitors:** `incidents.atom`, linked from the status page and found by
+  feed readers, has an entry when a target goes down and one when it's back, and the same for
+  one-off maintenance windows, with links to the target on the page. It is made from the history
+  Pulsewatch already keeps (the data file is unchanged) and also written by `-once -site`. Ids
+  stay the same from run to run, an unchanged feed is answered with `304`, and it holds the 50
+  newest entries. Set `public_url` for absolute links.
 
 ## v0.9.0 — Alerts that arrive, with a runbook (2026-12-22)
 

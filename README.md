@@ -69,6 +69,14 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   (as free time, refreshed hourly); editing a window's note updates its event in place. A
   repeating window is listed as its times from 30 days ago to 90 days ahead, each an event in
   UTC (no RRULE, so daylight saving needs no time zone definitions in the feed).
+- **Incident feed:** `incidents.atom` tells visitors of an outage without opening the page.
+  Follow it in a feed reader (the page links to it, and readers find it from the page's
+  address). A target that goes down is an entry, its recovery another, and so are the start and
+  the end of a one-off maintenance window; repeating windows are routine and only in the
+  calendar. It has the 50 newest entries. A recovery is dated to the first good check, an outage
+  to the first failed one, so its entry appears a check or so after its time. Set `public_url`:
+  the links and the entries' ids are made from it (without it the links are relative), so
+  changing it later makes readers show the entries as new once.
 - **Alerts** go out when an incident opens or is resolved:
   - **Formats:** a Discord or Slack message, the whole incident as JSON to any webhook, or an
     email.
@@ -172,7 +180,7 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
 title: Gallileee status
 listen: ":8080"
 data_file: pulsewatch-data.json   # leave out to keep the history in memory only
-public_url: https://status.example.com   # linked from alerts
+public_url: https://status.example.com   # linked from alerts and the incident feed
 incidents:
   failures_to_open: 2
   successes_to_resolve: 2
@@ -347,7 +355,7 @@ level=INFO msg="config reloaded" targets=3 added=[Extra] removed=[] alerts=0 mai
 
 Pulsewatch doesn't have to run all the time. `pulsewatch -once` checks every target once,
 saves the history and exits, and `-site DIR` also writes the status page as static files
-(`index.html`, `status.json`, `maintenance.ics`, `badge/`, `static/`). The incident streaks are saved with the history, so
+(`index.html`, `status.json`, `maintenance.ics`, `incidents.atom`, `badge/`, `static/`). The incident streaks are saved with the history, so
 two runs in a row that fail open an incident like two checks in a row do. Nothing about the
 history changes between modes, so a `pulsewatch-data.json` from a server works here too.
 
@@ -396,7 +404,7 @@ next evening, and one for the outage endpoint ended two days before (it's in the
 | `internal/monitor` | One goroutine per target, a semaphore for concurrency, and the event broker for live updates. |
 | `internal/notify` | Webhook, Discord and Slack formats, retries with backoff, sending in the background. |
 | `internal/metrics` | Prometheus text format written by hand: a handful of series need no client library. |
-| `internal/web` | Status page (`html/template`, embedded files), JSON, SSE, metrics, security headers. |
+| `internal/web` | Status page (`html/template`, embedded files), JSON, calendar, incident feed, SSE, metrics, security headers. |
 | `internal/clock` | Real and fake clocks, so tests move time instead of sleeping. |
 | `internal/demo` | The misbehaving demo service. |
 
@@ -478,6 +486,8 @@ show is on every rule, every rule links to the status page). The workflow itself
   somewhere else, or point an outside check at `/healthz`, which fails when checks stop. On GitHub Actions, a failed run
   shows on the Actions tab, and the page's "Updated" time stops moving.
 - Uptime counts whole hours, so "24 hours" may include up to one more hour. Days are in UTC.
+- The incident feed is one for the whole page, not per target, and doesn't announce maintenance
+  ahead of time (the calendar does). A maintenance window removed from the config leaves it.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).
 - Email alerts are plain text, one email per incident change, sent with `AUTH PLAIN` only
   (what Gmail app passwords, Fastmail, Mailgun and most providers accept); no OAuth2 login,

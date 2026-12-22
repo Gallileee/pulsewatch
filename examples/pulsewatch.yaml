@@ -5,7 +5,7 @@ title: Gallileee status
 listen: ":8080"
 # The history is kept here across restarts (remove the line to keep it in memory only).
 data_file: pulsewatch-data.json
-# Linked from the alerts, if the page is reachable from outside.
+# Linked from the alerts and the incident feed, if the page is reachable from outside.
 # public_url: https://status.example.com
 max_concurrent: 10
 

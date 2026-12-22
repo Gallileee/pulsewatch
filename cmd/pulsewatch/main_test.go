@@ -113,6 +113,33 @@ func TestOnceDoesNotListen(t *testing.T) {
 	}
 }
 
+// -once with the history file v0.9.0 wrote: the incident open in it is resolved by this check,
+// and the site's feed has both ends of it.
+func TestOnceWritesTheFeedFromAnExistingHistory(t *testing.T) {
+	url, _ := countingTarget(t)
+	configPath, history := configFile(t, freePort(t), url)
+	incident := `{"id":"api-1797900000","target":"api","target_name":"API","started":"2026-12-22T00:40:00Z","cause":"HTTP 500","last_message":"HTTP 502","failed_checks":9}`
+	old := `{"version":1,"series":{"api":{"last":{"target":"api","at":"2026-12-22T01:20:00Z","status":"down","latency_ns":1000,"message":"HTTP 502"},"recent":[],"hours":[]}},` +
+		`"incidents":[` + incident + `],"trackers":{"api":{"failures":0,"successes":1,"first_success":"2026-12-22T01:25:00Z","current":` + incident + `}}}`
+	if err := os.WriteFile(history, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	site := filepath.Join(t.TempDir(), "site")
+	if err := runWith(t, "-once", "-config", configPath, "-site", site); err != nil {
+		t.Fatal(err)
+	}
+	feed, err := os.ReadFile(filepath.Join(site, "incidents.atom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"<title>Down: API</title>", "<published>2026-12-22T00:40:00Z</published>",
+		"<title>Resolved: API</title>", "<published>2026-12-22T01:25:00Z</published>"} {
+		if !strings.Contains(string(feed), want) {
+			t.Errorf("missing %s in:\n%s", want, feed)
+		}
+	}
+}
+
 // A target on Pulsewatch's own /healthz is up from its first check; a reload works while
 // serving; cancelling stops the server and saves the history.
 func TestServeAnswersItsOwnFirstCheck(t *testing.T) {

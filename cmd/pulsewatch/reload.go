@@ -55,7 +55,7 @@ func newRunner(cfg *config.Config, st *store.Store, version string, clk clock.Cl
 	}
 	r.mon = r.monitorFor(cfg, checkers)
 	r.site = &web.Server{
-		Title: cfg.Title, Targets: cfg.Targets, Maintenance: cfg.Maintenance, Store: st,
+		Title: cfg.Title, PublicURL: cfg.PublicURL, Targets: cfg.Targets, Maintenance: cfg.Maintenance, Store: st,
 		Metrics: r.metrics, Broker: r.broker, Clock: clk, Log: log,
 	}
 	r.logClosed(closed)
@@ -130,7 +130,7 @@ func (r *runner) reload(ctx context.Context, next *config.Config) error {
 	r.metrics.SetTargets(described(next))
 	r.dispatcher.Notifiers = notifiersFor(next)
 	r.mon = r.monitorFor(next, checkers) // picks up the failure streaks and open incidents
-	r.site.Update(next.Title, next.Targets, next.Maintenance)
+	r.site.Update(next.Title, next.PublicURL, next.Targets, next.Maintenance)
 	r.cfg = next
 	r.start(ctx)
 	r.log.Info("config reloaded", "targets", len(next.Targets), "added", added, "removed", removed,

@@ -93,7 +93,7 @@ type Config struct {
 	DataFile string `yaml:"data_file"`
 	// MaxConcurrent limits how many checks run at the same time (10 by default).
 	MaxConcurrent int `yaml:"max_concurrent"`
-	// PublicURL is where the status page is reachable, linked from alerts.
+	// PublicURL is where the status page is reachable, linked from alerts and the incident feed.
 	PublicURL string   `yaml:"public_url"`
 	Incidents Incident `yaml:"incidents"`
 	Alerts    []Alert  `yaml:"alerts"`

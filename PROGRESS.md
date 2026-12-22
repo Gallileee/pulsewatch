@@ -17,6 +17,15 @@ Done, an alert when alerts can't be delivered (next step 2 of the entry below):
 - Checked by mutation: every rule's `for` one minute shorter or longer fails the promtool tests
   (18 of 18), and so do 3 of 3 changes to the new expressions.
 
+Done, the incident feed:
+- `internal/web/feed.go`: `Feed` builds Atom from the store's incidents and the config's
+  windows; `GET /incidents.atom` with an ETag (no Last-Modified: an incident is dated to its
+  first failed check but known only after the second, so it could be hidden), and
+  `WriteSite` writes the same bytes. One entry per event, since readers announce new entries
+  and often ignore changed ones. Ids are name-based UUIDs of `public_url` and the incident's ID.
+- Run with the live status page's real history file: `-once -site` reads it and writes a valid
+  feed (it has no incidents yet, so no entries).
+
 ## 2026-12-22: alerts arrive as emails (Mailpit); the web server starts before the checks
 
 Why: next steps 1 and 2 of the 2026-12-19 entry. The templates were only ever rendered by
