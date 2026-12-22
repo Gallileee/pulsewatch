@@ -282,6 +282,8 @@ Status page: http://localhost:8080#target-closed-port
 Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsewatchtargetdown
 ```
 
+![The resolved alert in the Mailpit inbox](docs/alert-email.png)
+
 Prometheus finds Alertmanager by its Compose name (`dns_sd_configs` under `alerting:`), so
 without the profile it has no Alertmanager and doesn't try to send, rather than failing to
 reach one (it logs "Error refreshing DNS targets" every 30 seconds then, which is harmless).
