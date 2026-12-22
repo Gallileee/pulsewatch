@@ -62,3 +62,12 @@ targets:
     type: dns
     host: github.com
     interval: 5m
+
+  # With the Compose alerts profile: are the Prometheus alerts being delivered? Asks Prometheus
+  # for an Alertmanager that is up, and gets nothing while PulsewatchNotificationsFailing fires,
+  # Alertmanager is down or Prometheus is. Pulsewatch then alerts through its own channel (alerts,
+  # above), which doesn't go through Alertmanager; use another mail server or service for it.
+  # - name: Alert delivery
+  #   url: http://prometheus:9090/api/v1/query?query=up%7Bjob%3D%22alertmanager%22%7D%3D%3D1%20unless%20on()%20ALERTS%7Balertname%3D%22PulsewatchNotificationsFailing%22%2Calertstate%3D%22firing%22%7D
+  #   interval: 1m
+  #   expect_body: '"job":"alertmanager"'

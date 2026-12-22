@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **An alert when alerts can't be delivered:** Prometheus scrapes Alertmanager as well, and two
+  new critical rules watch it. PulsewatchNotificationsFailing fires when Alertmanager gives up on
+  a notification and names the kind of channel; the receiver's other channels deliver it.
+  PulsewatchAlertmanagerDown fires when no Alertmanager answers Prometheus. If the broken channel
+  is the only one, no message can come from Alertmanager: the README and the
+  [runbook](docs/alerts.md) say so, and `examples/pulsewatch.yaml` has a commented-out *Alert
+  delivery* target with which Pulsewatch reports it through its own alerts. Without the `alerts`
+  profile nothing changes. CI breaks the mail server and Alertmanager for real and waits for
+  both alerts.
+
 ## v0.9.0 — Alerts that arrive, with a runbook (2026-12-22)
 
 - **Alerts as emails in Compose:** the `alerts` profile also starts

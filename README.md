@@ -120,8 +120,10 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     15 minutes (warning), when a certificate expires in under 14 days (warning) or under 3
     (critical), when a target's checks have stopped (its latest check is more than 3 of its
     intervals old, at least 2 minutes, for 5 minutes; critical, also during maintenance,
-    which doesn't pause the checks), and when Prometheus can't scrape Pulsewatch or has no
-    `pulsewatch` job at all.
+    which doesn't pause the checks), when Prometheus can't scrape Pulsewatch or has no
+    `pulsewatch` job at all, and when the alerts themselves aren't delivered: Alertmanager gave
+    up on a notification, or doesn't answer Prometheus (both critical, see
+    [When alerts can't be delivered](#when-alerts-cant-be-delivered)).
     Each alert names the target and has `severity`, `summary`, `description`,
     `status_page`, a link to the target on the status page (to the page for the scrape
     alerts), and `runbook_url`, a link to its section of the [alert runbook](docs/alerts.md)
@@ -286,7 +288,7 @@ Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsew
 
 Prometheus finds Alertmanager by its Compose name (`dns_sd_configs` under `alerting:`), so
 without the profile it has no Alertmanager and doesn't try to send, rather than failing to
-reach one (it logs "Error refreshing DNS targets" every 30 seconds then, which is harmless).
+reach one (it logs that the name doesn't resolve every 30 seconds then, which is harmless).
 
 To get the emails in your own inbox:
 
@@ -304,6 +306,25 @@ reading its secret from a file in the same directory. For links that work from o
 `status_page` external label in `examples/prometheus.yml` to your status page's address. Pulsewatch's own alerts (`alerts:` in its config) don't need Alertmanager at all. To
 use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job named
 `pulsewatch` (or rename it in both).
+
+#### When alerts can't be delivered
+
+A wrong password or a revoked webhook makes Alertmanager fail quietly: only its log says so.
+Prometheus therefore scrapes Alertmanager too, and two rules watch the way out:
+
+| Alert | Fires when | Who is told |
+| --- | --- | --- |
+| `PulsewatchNotificationsFailing` | Alertmanager gave up on a notification, after retrying for `group_interval` (5 minutes) | The receiver's other channels. In the example the webhook reports a broken email, and the other way round. |
+| `PulsewatchAlertmanagerDown` | no Alertmanager has answered for 5 minutes, though one did in the last hour | Nobody: Alertmanager sends the messages. It shows on Prometheus's Alerts page. |
+
+**If the broken channel is your only one, no message about it can reach you**: the alert is
+only on http://localhost:9090/alerts and in Alertmanager, for whoever looks. Being told takes a
+way out that doesn't go through Alertmanager, and Pulsewatch has one, its own `alerts:`. The
+commented-out *Alert delivery* target at the end of
+[examples/pulsewatch.yaml](examples/pulsewatch.yaml) asks Prometheus whether Alertmanager is up
+and delivering. It goes down when either isn't so, or Prometheus is gone, and Pulsewatch then
+reports it like any other outage. Give those alerts another mail server or service than
+Alertmanager's. The [runbook](docs/alerts.md#pulsewatchnotificationsfailing) says what to check.
 
 ![The Grafana dashboard after five minutes of checks (from the CI run: one target is down on purpose)](docs/grafana-dashboard.png)
 
@@ -427,7 +448,9 @@ and that Prometheus evaluates the alert rules; then it adds the `alerts` profile
 for the closed port target's PulsewatchTargetDown (the real rule, 5 minutes) to reach
 Alertmanager, the `critical` webhook and the Mailpit inbox, where the email's subject and whole
 body (runbook link included) are compared with the expected text. Then it opens the port and
-does the same with the resolved email. A separate job runs `promtool check config` and the
+does the same with the resolved email. Last, it stops the mail server and waits for
+PulsewatchNotificationsFailing at the webhook, and stops Alertmanager and waits for
+PulsewatchAlertmanagerDown in Prometheus. A separate job runs `promtool check config` and the
 rules' unit tests with a checksum-pinned promtool, and checks the Alertmanager config with
 `amtool` from the matching release (also with the example mail server and chat receiver uncommented):
 the message templates rendered for sample firing and resolved notifications
@@ -490,6 +513,9 @@ show is on every rule, every rule links to the status page). The workflow itself
   in the alerts is one URL for the whole Prometheus (`external_labels` in its config). The
   runbook links point to `docs/alerts.md` on this repository's `main` branch, so a copied
   older `rules.yml` links to the latest runbook; change the URLs in your copy to keep your own.
+- PulsewatchAlertmanagerDown needs to have seen an Alertmanager: one that never started, or that
+  was gone when Prometheus restarted, looks the same as having none (plain `docker compose up`)
+  and doesn't fire. The *Alert delivery* target does notice.
 - Repeating windows are daily or weekly only (no "first Sunday of the month"), have no end
   date (remove them from the config), and can't skip one time.
 

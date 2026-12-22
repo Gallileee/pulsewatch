@@ -70,7 +70,8 @@ jobs:
   # The Compose stack: Pulsewatch checks the example targets, Prometheus scrapes it, and the
   # provisioned Grafana dashboard gets data for every panel. A screenshot is uploaded. Then the
   # alerts profile adds Alertmanager and Mailpit, and a real alert has to arrive as an email, both
-  # when it fires and when it is resolved.
+  # when it fires and when it is resolved. Last, the mail server and then Alertmanager stop, and
+  # the alerts about that have to fire.
   compose:
     runs-on: ubuntu-latest
     steps:
@@ -100,6 +101,7 @@ jobs:
           name: grafana-dashboard
           path: grafana.png
       - run: bash .github/scripts/alertmanager-smoke.sh on
+      - run: bash .github/scripts/alertmanager-smoke.sh broken
       - if: failure()
         run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml --profile alerts logs
 

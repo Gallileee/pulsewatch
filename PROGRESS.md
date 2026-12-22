@@ -1,5 +1,22 @@
 # Progress log
 
+## 2026-12-22: undeliverable alerts, an incident feed, a faster compose job
+
+Plan: docs/plans/2026-12-22-incident-feed.md.
+
+Done, an alert when alerts can't be delivered (next step 2 of the entry below):
+- `examples/prometheus.yml` scrapes Alertmanager through the same DNS lookup as `alerting:`; two
+  rules, PulsewatchNotificationsFailing and PulsewatchAlertmanagerDown, with promtool tests and
+  runbook sections. Go tests: Alertmanager metrics in rules come from a known list and name the
+  scrape job; Alertmanager is scraped where alerts are sent.
+- PulsewatchAlertmanagerDown counts the Alertmanagers seen in the last hour instead of
+  `up == 0`: a stopped container can vanish from DNS, and then there is no `up` series.
+- The *Alert delivery* target in `examples/pulsewatch.yaml` (commented out) reports both, and a
+  dead Prometheus, through Pulsewatch's own alerts.
+- `alertmanager-smoke.sh broken` stops Mailpit, then Alertmanager, and waits for both alerts.
+- Checked by mutation: every rule's `for` one minute shorter or longer fails the promtool tests
+  (18 of 18), and so do 3 of 3 changes to the new expressions.
+
 ## 2026-12-22: alerts arrive as emails (Mailpit); the web server starts before the checks
 
 Why: next steps 1 and 2 of the 2026-12-19 entry. The templates were only ever rendered by

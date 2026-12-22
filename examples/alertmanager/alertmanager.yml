@@ -35,7 +35,8 @@ route:
   repeat_interval: 12h
   routes:
     # Critical: a target down or no longer checked, a certificate about to expire, Pulsewatch
-    # not scraped.
+    # not scraped, notifications that fail (sent through this receiver's channels too, so keep
+    # two different ones: the webhook here says that the email is broken, and the other way round).
     - receiver: critical
       matchers: ['severity="critical"']
       group_wait: 10s
