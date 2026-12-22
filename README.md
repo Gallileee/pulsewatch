@@ -15,7 +15,7 @@ $ pulsewatch -demo                      # a local demo service with outages, pag
 $ pulsewatch -config pulsewatch.yaml    # your own targets
 $ pulsewatch -once -site site           # check once, write a static page (cron, CI)
 $ docker compose up --build             # Pulsewatch + Prometheus + a Grafana dashboard
-$ docker compose --profile alerts up    # ... + Alertmanager for the Prometheus alert rules
+$ docker compose --profile alerts up    # ... + Alertmanager, emailing a local test inbox
 ```
 
 ## Why
@@ -136,12 +136,14 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     hours). A certificate alert silences the degraded alert of the same target (a certificate
     inside `warn_days` makes the check degraded too), and stalled checks silence the target's
     down and degraded alerts (they are frozen at its last check; the stalled alert is the one
-    to act on). Both receivers are webhooks to a small logger, so it needs no secrets; swap in
-    your Slack, email or Discord receiver. For those,
+    to act on). Both receivers email a local [Mailpit](https://mailpit.axllent.org/), which
+    delivers nothing, and post to a small logger, so it needs no secrets; put in your own mail
+    server, or add Slack or Discord. For those,
     [templates/pulsewatch.tmpl](examples/alertmanager/templates/pulsewatch.tmpl) writes the
     message: a title like `FIRING (critical): Closed port is down` and a body with the
     target, since when (from when to when once resolved), the description, the status page
-    link and the runbook link. The config shows, commented out, a Slack, Discord and email receiver using it.
+    link and the runbook link. The config shows, commented out, a mail server with a login and a
+    Slack and Discord receiver.
   - **Grafana dashboard:** [examples/grafana](examples/grafana) holds a dashboard on these
     metrics and the files that provision it, used by `docker compose up` (see
     [Running it](#running-it)).
@@ -247,12 +249,14 @@ pending or firing. To route them, add the `alerts` profile:
 
 ```bash
 docker compose --profile alerts up --build
-docker compose logs -f webhook-log      # the notifications Alertmanager sends
+# http://localhost:8025                 # the emails Alertmanager sends
+docker compose logs -f webhook-log      # the same notifications as webhooks
 ```
 
 That also starts Alertmanager on http://localhost:9093 (127.0.0.1 only) with
-[examples/alertmanager/alertmanager.yml](examples/alertmanager/alertmanager.yml), and
-`webhook-log`, a few lines of Python that print each notification it is sent, with the
+[examples/alertmanager/alertmanager.yml](examples/alertmanager/alertmanager.yml), Mailpit, a
+mail server that keeps every email in its inbox on http://localhost:8025 (127.0.0.1 only) and
+delivers none, and `webhook-log`, a few lines of Python that print each notification it is sent, with the
 alert's description and its links to the status page and the runbook:
 
 ```
@@ -266,7 +270,8 @@ critical: RESOLVED PulsewatchTargetDown target=closed-port: Closed port is down
 
 A webhook always gets Alertmanager's fixed JSON. A chat or email receiver writes a message
 instead, and [examples/alertmanager/templates](examples/alertmanager/templates) (mounted next
-to the config) makes it read like this (the body of a resolved alert):
+to the config) makes it read like this. In the Mailpit inbox, this is a resolved alert with the
+subject `RESOLVED (critical): Closed port is down`:
 
 ```
 RESOLVED (critical): Closed port is down
@@ -279,9 +284,21 @@ Runbook: https://github.com/Gallileee/pulsewatch/blob/main/docs/alerts.md#pulsew
 
 Prometheus finds Alertmanager by its Compose name (`dns_sd_configs` under `alerting:`), so
 without the profile it has no Alertmanager and doesn't try to send, rather than failing to
-reach one (it logs "Error refreshing DNS targets" every 30 seconds then, which is harmless). To get the alerts somewhere real, replace the receivers' `webhook_configs` with
-yours: `alertmanager.yml` shows a Slack, Discord and email receiver using the templates,
-each reading its secret from a file. For links that work from other machines, set the
+reach one (it logs "Error refreshing DNS targets" every 30 seconds then, which is harmless).
+
+To get the emails in your own inbox:
+
+1. In `alertmanager.yml`, replace the three `smtp_` lines under `global:` with the
+   commented-out ones below them (your server, sender and user name), and change the `to:`
+   addresses.
+2. Put the password in `examples/alertmanager/secrets/smtp-password`. Git ignores everything in
+   that directory, and Compose mounts it into Alertmanager, which runs as `nobody`, so the file
+   has to be readable by other users (`chmod 644`).
+3. `docker compose --profile alerts up -d --force-recreate alertmanager`. If a delivery fails,
+   `docker compose logs alertmanager` says why.
+
+For chat, `alertmanager.yml` shows a Slack and a Discord receiver using the templates, each
+reading its secret from a file in the same directory. For links that work from other machines, set the
 `status_page` external label in `examples/prometheus.yml` to your status page's address. Pulsewatch's own alerts (`alerts:` in its config) don't need Alertmanager at all. To
 use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job named
 `pulsewatch` (or rename it in both).
@@ -291,7 +308,8 @@ use the rules with your own Prometheus, copy `rules.yml` and keep the scrape job
  The image is distroless and runs as a non-root user; the
 history lives in a volume. For alerts, put `DISCORD_WEBHOOK_URL=...` in a `.env` file next to
 `docker-compose.yml` (it's git-ignored) and uncomment the alert in the config. To try email
-alerts without a mail account, run [Mailpit](https://mailpit.axllent.org/)
+alerts without a mail account, use the Mailpit of the `alerts` profile (from Pulsewatch in
+Compose, `smtp: mailpit:1025` with `security: none`), or run one for a Pulsewatch outside it
 (`docker run -p 8025:8025 -p 1025:1025 axllent/mailpit`) and point an email alert at
 `smtp: localhost:1025` with `security: none`; the emails show up on http://localhost:8025.
 
@@ -386,6 +404,10 @@ Some decisions:
   dispatcher and event broker. The trackers restore from the store, exactly as after a
   restart. One goroutine owns the monitor, so a reload can't race the shutdown; the web
   server swaps its title, targets and windows under a lock.
+- **The web server listens before the first check.** A target may be Pulsewatch's own
+  `/healthz`, which would otherwise be down at the first check. And when the port is taken,
+  Pulsewatch exits with an error before it has checked anything, sent an alert or written the
+  history file. `-once` has no web server and never listens.
 - **Only one dependency,** `gopkg.in/yaml.v3`. Everything else is the standard library.
 
 ## Development
@@ -401,9 +423,11 @@ smoke test of the demo inside it, and starts the Compose stack to check that eve
 the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard)
 and that Prometheus evaluates the alert rules; then it adds the `alerts` profile and waits
 for the closed port target's PulsewatchTargetDown (the real rule, 5 minutes) to reach
-Alertmanager and the `critical` webhook. A separate job runs `promtool check config` and the
+Alertmanager, the `critical` webhook and the Mailpit inbox, where the email's subject and whole
+body (runbook link included) are compared with the expected text. Then it opens the port and
+does the same with the resolved email. A separate job runs `promtool check config` and the
 rules' unit tests with a checksum-pinned promtool, and checks the Alertmanager config with
-`amtool` from the matching release (also with the example chat/email receiver uncommented):
+`amtool` from the matching release (also with the example mail server and chat receiver uncommented):
 the message templates rendered for sample firing and resolved notifications
 (`examples/alertmanager/testdata`) and compared with the exact text, `webhook-log.py`'s
 output for the same, every alert routed by severity, and the inhibitions tested on a running
@@ -457,8 +481,10 @@ show is on every rule, every rule links to the status page). The workflow itself
   check in it. The stalled-checks alert covers a target once it has been checked: one that
   never finishes its first check after a start or reload has no last check to compare
   (`/healthz` does catch it).
-- The Compose Alertmanager is a single instance whose receivers only print to a log; a real
-  setup needs your own receivers (and secrets, kept out of the repo). The status page link
+- The Compose Alertmanager is a single instance, and its emails stay in Mailpit (in memory: a
+  restart empties the inbox) until you set your own mail server. CI proves the delivery to
+  Mailpit, not to a public provider, which may still reject or junk a message. A resolved email
+  can come up to 5 minutes after the fact (`group_interval`). The status page link
   in the alerts is one URL for the whole Prometheus (`external_labels` in its config). The
   runbook links point to `docs/alerts.md` on this repository's `main` branch, so a copied
   older `rules.yml` links to the latest runbook; change the URLs in your copy to keep your own.
