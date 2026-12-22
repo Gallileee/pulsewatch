@@ -27,11 +27,22 @@ type amRoute struct {
 	Routes   []*amRoute `yaml:"routes"`
 }
 
+type amEmail struct {
+	To           string            `yaml:"to"`
+	Smarthost    string            `yaml:"smarthost"`
+	SendResolved bool              `yaml:"send_resolved"`
+	Headers      map[string]string `yaml:"headers"`
+	Text         string            `yaml:"text"`
+	HTML         *string           `yaml:"html"`
+}
+
 type amConfig struct {
-	Templates []string `yaml:"templates"`
-	Route     *amRoute `yaml:"route"`
+	Global    map[string]any `yaml:"global"`
+	Templates []string       `yaml:"templates"`
+	Route     *amRoute       `yaml:"route"`
 	Receivers []struct {
-		Name           string `yaml:"name"`
+		Name           string    `yaml:"name"`
+		EmailConfigs   []amEmail `yaml:"email_configs"`
 		WebhookConfigs []struct {
 			URL string `yaml:"url"`
 		} `yaml:"webhook_configs"`
@@ -233,6 +244,21 @@ func TestAlertmanagerReceivers(t *testing.T) {
 		if len(r.WebhookConfigs) == 0 {
 			t.Errorf("receiver %s has no webhook (the example needs no secrets)", r.Name)
 		}
+		if len(r.EmailConfigs) != 1 {
+			t.Errorf("receiver %s has %d email_configs, want 1", r.Name, len(r.EmailConfigs))
+			continue
+		}
+		// Plain text from the repo's templates, through the one mail server under global.
+		e := r.EmailConfigs[0]
+		if e.Headers["Subject"] != `{{ template "pulsewatch.title" . }}` || e.Text != `{{ template "pulsewatch.body" . }}` {
+			t.Errorf("receiver %s: subject %q, text %q, want the pulsewatch templates", r.Name, e.Headers["Subject"], e.Text)
+		}
+		if e.HTML == nil || *e.HTML != "" {
+			t.Errorf("receiver %s: html must be empty, or Alertmanager adds its own message", r.Name)
+		}
+		if !e.SendResolved || e.Smarthost != "" || !strings.HasSuffix(e.To, "@example.com") {
+			t.Errorf("receiver %s: email %+v, want send_resolved, the global smarthost and an example.com address", r.Name, e)
+		}
 	}
 	used := map[string]bool{}
 	for _, r := range allRoutes(c.Route) {
@@ -299,7 +325,7 @@ func TestAlertmanagerLabelsExist(t *testing.T) {
 	}
 }
 
-// Compose runs Alertmanager and the webhook receiver only with the "alerts" profile, on
+// Compose runs Alertmanager, Mailpit and the webhook receiver only with the "alerts" profile, on
 // 127.0.0.1, with this config; the webhooks point at the receiver's service; Prometheus finds
 // Alertmanager under its service name and port.
 func TestComposeAlertmanager(t *testing.T) {
@@ -309,6 +335,8 @@ func TestComposeAlertmanager(t *testing.T) {
 			Profiles []string `yaml:"profiles"`
 			Ports    []string `yaml:"ports"`
 			Volumes  []string `yaml:"volumes"`
+
+			Environment map[string]string `yaml:"environment"`
 		} `yaml:"services"`
 	}
 	data, err := os.ReadFile("../../docker-compose.yml")
@@ -336,6 +364,32 @@ func TestComposeAlertmanager(t *testing.T) {
 		if s, ok := compose.Services[name]; !ok || len(s.Profiles) > 0 {
 			t.Errorf("service %s: missing or in profiles %v; plain docker compose up should start it", name, s.Profiles)
 		}
+	}
+	// As committed, email goes to Mailpit, a service of the alerts profile that delivers nothing
+	// (no relay or forwarding configured), so no login either.
+	global := loadAlertmanager(t).Global
+	mail, ok := compose.Services["mailpit"]
+	if !ok || !slices.Equal(mail.Profiles, []string{"alerts"}) {
+		t.Errorf("mailpit: missing or in profiles %v, want alerts", mail.Profiles)
+	}
+	if !regexp.MustCompile(`^axllent/mailpit:v\d+\.\d+\.\d+$`).MatchString(mail.Image) {
+		t.Errorf("mailpit image %q isn't pinned to a version", mail.Image)
+	}
+	for name := range mail.Environment {
+		if name != "MP_DISABLE_VERSION_CHECK" {
+			t.Errorf("mailpit sets %s; it must not relay or forward mail", name)
+		}
+	}
+	if global["smtp_smarthost"] != "mailpit:1025" {
+		t.Errorf("smtp_smarthost %v, want mailpit:1025", global["smtp_smarthost"])
+	}
+	for name := range global {
+		if strings.Contains(name, "auth") {
+			t.Errorf("alertmanager.yml sets %s; the example needs no credentials", name)
+		}
+	}
+	if !slices.Contains(am.Volumes, "./examples/alertmanager/secrets:/etc/alertmanager/secrets:ro") {
+		t.Errorf("alertmanager volumes %v don't mount the secrets directory", am.Volumes)
 	}
 	// Only the status page is meant to be reached from other machines; Prometheus,
 	// Grafana and Alertmanager have no login (or a default one) and stay on 127.0.0.1.

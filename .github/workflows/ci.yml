@@ -69,7 +69,8 @@ jobs:
 
   # The Compose stack: Pulsewatch checks the example targets, Prometheus scrapes it, and the
   # provisioned Grafana dashboard gets data for every panel. A screenshot is uploaded. Then the
-  # alerts profile adds Alertmanager, and a real alert has to reach its webhook receiver.
+  # alerts profile adds Alertmanager and Mailpit, and a real alert has to arrive as an email, both
+  # when it fires and when it is resolved.
   compose:
     runs-on: ubuntu-latest
     steps:
@@ -80,6 +81,11 @@ jobs:
       - run: bash .github/scripts/grafana-smoke.sh
       - run: bash .github/scripts/prometheus-smoke.sh
       - run: bash .github/scripts/alertmanager-smoke.sh off
+      # A resolved alert waits for group_interval: 30 seconds here instead of 5 minutes.
+      - name: Alertmanager config with a short group_interval
+        run: |
+          sed 's/^  group_interval: 5m$/  group_interval: 30s/' examples/alertmanager/alertmanager.yml > .github/ci/alertmanager.yml
+          grep -q '^  group_interval: 30s$' .github/ci/alertmanager.yml
       # Started before the screenshot, so PulsewatchTargetDown's 5 minutes run meanwhile.
       - run: docker compose -f docker-compose.yml -f .github/ci/docker-compose.ci.yml --profile alerts up -d --wait
       - name: screenshot of the dashboard

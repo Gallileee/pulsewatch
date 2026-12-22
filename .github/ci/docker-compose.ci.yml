@@ -3,3 +3,11 @@ services:
   pulsewatch:
     volumes:
       - ./.github/ci/pulsewatch.yaml:/etc/pulsewatch/pulsewatch.yaml:ro
+  # The repo's config with a shorter group_interval, written by the job (see ci.yml).
+  alertmanager:
+    volumes:
+      - type: bind
+        source: ./.github/ci/alertmanager.yml
+        target: /etc/alertmanager/alertmanager.yml
+        read_only: true
+        bind: {create_host_path: false}

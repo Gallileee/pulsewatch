@@ -10,7 +10,7 @@ wherever you run it and swap `docker compose kill -s HUP pulsewatch` for
 `kill -HUP $(pidof pulsewatch)`.
 
 To see why a check failed, the target's entry on the status page (the alert's *Status page*
-link) shows the latest result, and Pulsewatch logs every check:
+link) shows the latest result, and Pulsewatch logs every check that isn't up:
 
 ```bash
 docker compose logs pulsewatch | grep 'target=<id>'

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests examples/alertmanager/alertmanager.yml with the Alertmanager release itself:
 #   .github/scripts/alertmanager-test.sh <directory with alertmanager and amtool>
-# 1. amtool check-config, also with the commented-out chat/email receiver example enabled.
+# 1. amtool check-config, also with the commented-out examples enabled: your own mail server
+#    (global) and the chat receiver.
 # 2. The message templates (templates/pulsewatch.tmpl), rendered by amtool for the sample
 #    notifications in examples/alertmanager/testdata: exactly the expected text, with the
 #    status page and runbook links.
@@ -12,7 +13,7 @@
 #    silences the degraded alert of its target, the critical certificate alert the warning
 #    one, a down target its degraded alert, stalled checks the down and degraded alerts, and
 #    none of them another target's alert.
-# The webhook receiver isn't running here, so Alertmanager logs failed deliveries; that's fine.
+# The webhook receiver and Mailpit aren't running here, so Alertmanager logs failed deliveries; that's fine.
 # Python 3 for webhook-log.py: $PYTHON, python3 by default.
 set -euo pipefail
 
@@ -26,13 +27,16 @@ url=http://127.0.0.1:$port
 
 "$bin/amtool" check-config "$config"
 
-# The example receiver, uncommented, in a copy of the directory (templates: is relative).
+# The examples, uncommented, in a copy of the directory (templates: is relative).
 example=$(mktemp -d)
 trap 'rm -rf "$example"' EXIT
 cp -R examples/alertmanager/. "$example"
-sed -i '/^  # - name: chat$/,/^  #       html: ""$/ s/^  # /  /' "$example/alertmanager.yml"
-grep -q '^  - name: chat$' "$example/alertmanager.yml" && grep -q '^        html: ""$' "$example/alertmanager.yml" \
+sed -i -e '/^  # - name: chat$/,/^  #       message: / s/^  # /  /' \
+  -e '/^  smtp_/d' -e 's/^  # smtp_/  smtp_/' "$example/alertmanager.yml"
+grep -q '^  - name: chat$' "$example/alertmanager.yml" && grep -q '^        message: ' "$example/alertmanager.yml" \
   || { echo "can't find the example receiver in $config"; exit 1; }
+grep -q '^  smtp_auth_password_file: ' "$example/alertmanager.yml" && ! grep -q mailpit:1025 "$example/alertmanager.yml" \
+  || { echo "can't find the example mail server in $config"; exit 1; }
 "$bin/amtool" check-config "$example/alertmanager.yml" | tee "$example/check"
 grep -q ' - 3 receivers' "$example/check" || { echo "the example receiver wasn't loaded"; exit 1; }
 

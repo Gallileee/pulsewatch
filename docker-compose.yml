@@ -3,9 +3,11 @@
 #   docker compose up --build
 #   status page: http://localhost:8080   Prometheus: http://localhost:9090 (alert rules: /alerts)
 #   Grafana: http://localhost:3000 (opens the Pulsewatch dashboard, no login needed to view)
-# With an Alertmanager that the rules' alerts go to, printed by a webhook receiver's log:
+# With an Alertmanager that the rules' alerts go to, sent as emails to a local inbox and
+# printed by a webhook receiver's log:
 #   docker compose --profile alerts up --build
-#   Alertmanager: http://localhost:9093   notifications: docker compose logs -f webhook-log
+#   Alertmanager: http://localhost:9093   emails: http://localhost:8025
+#   webhook notifications: docker compose logs -f webhook-log
 services:
   pulsewatch:
     build: .
@@ -61,9 +63,12 @@ services:
       - ./examples/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       # Message templates for chat and email receivers (templates: in alertmanager.yml).
       - ./examples/alertmanager/templates:/etc/alertmanager/templates:ro
+      # Passwords for a real mail server or chat (git-ignored; empty is fine for Mailpit).
+      - ./examples/alertmanager/secrets:/etc/alertmanager/secrets:ro
       - alertmanager-data:/alertmanager # silences and notification log survive a restart
     depends_on:
       - webhook-log
+      - mailpit
     restart: unless-stopped
 
   # Prints every notification Alertmanager sends (both receivers of alertmanager.yml).
@@ -73,6 +78,17 @@ services:
     command: ["python", "/webhook-log.py"]
     volumes:
       - ./examples/alertmanager/webhook-log.py:/webhook-log.py:ro
+    restart: unless-stopped
+
+  # The mail server Alertmanager sends to: it keeps every email (in memory, until it restarts)
+  # and delivers none, whatever the address. SMTP (1025) is only open to the other services.
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    profiles: [alerts]
+    ports:
+      - "127.0.0.1:8025:8025" # the inbox and its API, no login
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true" # don't ask GitHub for a newer version
     restart: unless-stopped
 
 volumes:
