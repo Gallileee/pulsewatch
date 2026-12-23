@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.10.0 — No addresses in public errors, and an incident feed (2026-12-23)
 
 - **Security: a failed check published the target's whole URL.** When a server closed the
   connection, answered something that isn't HTTP or redirected badly, the message on the status
