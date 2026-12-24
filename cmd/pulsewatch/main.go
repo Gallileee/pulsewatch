@@ -3,6 +3,7 @@
 //
 //	pulsewatch -config pulsewatch.yaml
 //	pulsewatch -demo            # a local demo service and a config that watches it
+//	pulsewatch -check-config    # list the config's targets, or everything wrong with it
 //
 // SIGHUP reloads the config file without losing the history or the open incidents.
 package main
@@ -12,12 +13,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
@@ -36,7 +40,8 @@ var version = "dev"
 // saveEvery is how often the history is written to the data file.
 const saveEvery = time.Minute
 
-// demoConfig watches the demo service. ${PULSEWATCH_DEMO_URL} is set to where it runs.
+// demoConfig watches the demo service. ${PULSEWATCH_DEMO_URL} is set to where it runs,
+// ${PULSEWATCH_DEMO_HOST} to its host:port.
 const demoConfig = `
 title: Pulsewatch demo
 listen: "127.0.0.1:8090"
@@ -58,6 +63,16 @@ targets:
     url: ${PULSEWATCH_DEMO_URL}/outage
     interval: 15s
     expect_body: ok
+  - name: Accounts API
+    url: ${PULSEWATCH_DEMO_URL}/health
+    interval: 10s
+    expect_json:
+      status: ok
+      checks.database.ok: true
+  - name: Database port
+    type: tcp
+    host: ${PULSEWATCH_DEMO_HOST}
+    interval: 10s
 `
 
 func main() {
@@ -74,13 +89,23 @@ func run() error {
 	showVersion := flag.Bool("version", false, "print the version")
 	once := flag.Bool("once", false, "check every target once, save the history and exit (for cron or GitHub Actions)")
 	siteDir := flag.String("site", "", "with -once: write the status page as static files into this directory")
+	checkConfig := flag.Bool("check-config", false, "read the config, list its targets or what's wrong with it, and exit")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q: options start with a dash (see -help)", flag.Arg(0))
+	}
 	if *showVersion {
 		fmt.Println("pulsewatch", version)
 		return nil
 	}
 	if *siteDir != "" && !*once {
 		return errors.New("-site works with -once (a running Pulsewatch serves the page itself)")
+	}
+	if *checkConfig {
+		if *demoMode || *once {
+			return errors.New("-check-config only reads the config file: leave out -demo and -once")
+		}
+		return describeConfig(os.Stdout, *configPath)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	check.UserAgent = fmt.Sprintf("pulsewatch/%s (+https://github.com/Gallileee/pulsewatch)", version)
@@ -94,6 +119,9 @@ func run() error {
 		}
 		defer stop()
 		if err := os.Setenv("PULSEWATCH_DEMO_URL", baseURL); err != nil {
+			return err
+		}
+		if err := os.Setenv("PULSEWATCH_DEMO_HOST", strings.TrimPrefix(baseURL, "http://")); err != nil {
 			return err
 		}
 		cfg, err = config.Parse([]byte(demoConfig))
@@ -127,6 +155,15 @@ func run() error {
 			}
 		}
 	}
+	if *demoMode {
+		var ids []string
+		for _, t := range cfg.Targets {
+			ids = append(ids, t.ID)
+		}
+		for _, r := range demo.History(ids, "search-api", time.Now()) {
+			st.Record(r)
+		}
+	}
 	r, err := newRunner(cfg, st, version, clock.Real{}, log)
 	if err != nil {
 		return err
@@ -151,6 +188,22 @@ func run() error {
 		return next, err
 	}
 	return listenAndRun(ctx, r, reloads, load)
+}
+
+// describeConfig reads the config file and writes what it would watch. No check runs and no
+// file is written, so it can test a change before a reload, or in CI. ${VARIABLE}s must be set.
+func describeConfig(w io.Writer, path string) error {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "%s is valid: %s, %s, %s\n", path, web.Count(len(cfg.Targets), "target"),
+		web.Count(len(cfg.Alerts), "alert"), web.Count(len(cfg.Maintenance), "maintenance window"))
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, t := range cfg.Targets {
+		fmt.Fprintf(table, "  %s\t%s\tevery %s\n", t.Name, t.Type, notify.Duration(time.Duration(t.Interval)))
+	}
+	return table.Flush()
 }
 
 // listenAndRun serves the status page and runs the monitor until ctx is done, then saves the

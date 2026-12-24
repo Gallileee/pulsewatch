@@ -1,18 +1,19 @@
 # Pulsewatch
 
-An uptime monitor and status page in Go. It checks websites, TLS certificates and DNS names on
-a schedule, keeps 90 days of history, opens an incident when something stays down, sends an
+An uptime monitor and status page in Go. It checks websites, JSON health endpoints, TLS
+certificates, DNS names and TCP ports on a schedule, keeps 90 days of history, opens an incident when something stays down, sends an
 alert to Discord, Slack or any webhook, and serves a public status page that updates itself
 live. One binary, one YAML file, Prometheus metrics included.
 
 **Live status page: https://gallileee.github.io/pulsewatch/**. It watches my other projects,
 runs on GitHub Actions every 5 minutes and costs nothing ([how](#free-hosting-on-github-actions-and-pages)).
 
-![The status page during a demo outage](docs/status-page.jpg)
+![The status page of the demo](docs/status-page.jpg)
 
 ```
 $ pulsewatch -demo                      # a local demo service with outages, page on :8090
 $ pulsewatch -config pulsewatch.yaml    # your own targets
+$ pulsewatch -check-config              # is pulsewatch.yaml right? lists every problem, with its line
 $ pulsewatch -once -site site           # check once, write a static page (cron, CI)
 $ docker compose up --build             # Pulsewatch + Prometheus + a Grafana dashboard
 $ docker compose --profile alerts up    # ... + Alertmanager, emailing a local test inbox
@@ -32,10 +33,17 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   - **HTTP(S):** GET a URL. A status code outside 200–399 means down; `expect_status` sets
     your own list. `expect_body` text must be in the answer. Answers slower than
     `degraded_after` count as degraded.
+  - **JSON:** with `expect_json` the answer must be JSON (up to 1 MB) with the values you list, so
+    a health endpoint that answers `200` with `"status": "degraded"` counts as down. A path
+    has dots between names and array indexes (`checks.0.ok`); the type must match too: `"1"`
+    isn't `1`.
   - **TLS:** make a handshake and verify the certificate. A certificate that doesn't verify
     (expired, wrong name, unknown issuer) means down. One that expires within `warn_days`
     (14 by default) is degraded.
   - **DNS:** resolve a name, optionally to one of `expect_addresses`.
+  - **TCP:** connect to `host:port`, for what doesn't speak HTTP: a database, a mail server. It
+    sends nothing, so it says that the port is open, not that the service behind it works.
+    `degraded_after` applies to the time it takes to connect.
 - **Schedule:** each target runs at its own interval (at least 5 s), with a timeout. The
   targets start spread over their interval, and at most `max_concurrent` checks run at once.
 - **Incidents:** an incident opens after `failures_to_open` failed checks in a row (2 by
@@ -98,14 +106,15 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   messages are on the status page, in `status.json`, in the incident feed and in alerts, so they
   are limited to a list of known forms: an HTTP status, `EOF`, `timed out after 10s`, `dial:
   connect: connection refused`, `no such host`, `certificate: signed by an unknown authority`,
-  how many addresses a name resolves to. URLs (with their tokens and passwords), redirect
-  addresses, host names, IP addresses, certificate names, `expect_body` texts and what a server
+  `a JSON value isn't as expected`, how many addresses a name resolves to. URLs (with their tokens and passwords), redirect
+  addresses, host names, IP addresses, certificate names, `expect_body` texts, `expect_json` paths and values, and what a server
   answered are left out; an error of any other form is just `request failed`. The log of a
-  running Pulsewatch adds a `detail` with the host, address or certificate name when that is
+  running Pulsewatch adds a `detail` with the host, address, certificate name or JSON path when that is
   what failed, but never a URL, an expected text or an answer. `-once` logs no details, since
   a GitHub Actions log may be public. Messages in an older history file are cleaned when it's
   loaded. Target names, maintenance titles and notes are published as you write them.
-- **History:** the last 60 checks and hourly totals for 90 days, per target. It's saved to a
+- **History:** the last 60 checks, hourly totals for 90 days and the spread of response times for
+  8 days, per target. It's saved to a
   JSON file every minute and on shutdown, written to a temporary file and renamed so a crash
   can't corrupt it. A file that can't be read is moved aside, not overwritten.
 - **Config reload:** `kill -HUP <pid>` (or `docker kill -s HUP <container>`) reads the config
@@ -118,7 +127,8 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   target never came back.
 - **Status page:**
   - **Contents:** an overall banner, then per target its status, last message, uptime for
-    24 hours, 7 days and 90 days, 90 daily bars (each with a tooltip) and a response-time line.
+    24 hours, 7 days and 90 days, 90 daily bars (each with a tooltip) and the response times of the last 7 days: the median
+    and the 95th percentile of every 3 hours, and of the week.
     The history (incidents and completed maintenance, the latest first) is listed below, and
     planned maintenance above the targets.
   - **Live updates:** the page listens to **server-sent events**. After each check it fetches
@@ -127,7 +137,8 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   - **Look:** light and dark themes, phone to desktop, and a strict Content-Security-Policy
     (no inline scripts or styles).
 - **API and metrics:**
-  - `/api/status` gives the page as JSON (CORS open: it's public).
+  - `/api/status` gives the page as JSON (CORS open: it's public), with the week's median and
+    95th percentile as `response_7d`.
   - `/metrics` is Prometheus text format: `pulsewatch_up`, `pulsewatch_degraded`,
     `pulsewatch_checks_total`, a `pulsewatch_check_duration_seconds` histogram,
     `pulsewatch_incident_open`, `pulsewatch_maintenance`,
@@ -225,6 +236,15 @@ targets:
     type: dns
     host: github.com
     # expect_addresses: [192.0.2.10]   # optional: must resolve to one of these
+  - name: Accounts API
+    url: https://accounts.example.com/health
+    expect_json:                 # path: value (text, number, true, false or null)
+      status: ok
+      checks.database.ok: true
+  - name: Database
+    type: tcp
+    host: db.example.com:5432    # the port is required
+    degraded_after: 500ms        # optional, for http and tcp
 maintenance:
   - title: Database upgrade
     start: 2026-11-24T22:00:00Z    # RFC 3339 with a zone (Z or +01:00)
@@ -242,7 +262,18 @@ maintenance:
 [examples/pulsewatch.yaml](examples/pulsewatch.yaml) is a complete file. The config is
 checked when Pulsewatch starts, and all its problems are listed at once: an unknown key, a bad
 duration, a duplicate name, a URL that isn't http(s), a timeout as long as the interval, a
-maintenance time without a zone or for a target that doesn't exist, and so on.
+maintenance time without a zone or for a target that doesn't exist, and so on. Problems of a
+target, an alert or a window name its line, and a misspelled key the likely one.
+
+`pulsewatch -check-config` does only that and exits, with 1 if something is wrong. It runs no
+check, opens no port and writes no file, so use it before a reload or in CI (the
+`${VARIABLES}` in the file must be set, to any value of the right form):
+
+```
+$ pulsewatch -check-config -config pulsewatch.yaml
+pulsewatch: reading the config: line 14: unknown key "intervall"; did you mean "interval"?
+line 15: unknown key "tpye"; did you mean "type"?
+```
 
 ## Running it
 
@@ -400,7 +431,12 @@ The **demo** (`-demo`) runs a small local service that misbehaves on purpose:
 - one endpoint is always fine;
 - one is slow, so it's degraded;
 - one fails a quarter of the time, which is not enough for an incident;
-- one has an outage every 6 minutes, so incidents open, alerts would go out and they resolve.
+- one has an outage every 6 minutes, so incidents open, alerts would go out and they resolve;
+- one answers JSON, checked with `expect_json`;
+- and the service's port is checked with `tcp`.
+
+The page starts with a generated week of good checks, so that the bars and the response times
+have something to show. The checks since the start are real.
 
 It also plans three maintenance windows: the flaky endpoint is under maintenance for the
 first 20 minutes (its failures open no incident), a window for everything is announced for the
@@ -411,9 +447,9 @@ next evening, and one for the outage endpoint ended two days before (it's in the
 | Package | Role |
 | --- | --- |
 | `internal/config` | YAML (strict: unknown keys are errors), defaults, `${ENV}` in values, validation. |
-| `internal/check` | The HTTP, TLS and DNS checks; a result is up, degraded or down (or maintenance), with a message. |
+| `internal/check` | The HTTP (text and JSON), TLS, DNS and TCP checks; a result is up, degraded or down (or maintenance), with a message. |
 | `internal/incident` | A small state machine per target: failure and success streaks, incidents. |
-| `internal/store` | Recent checks and hourly totals; uptime and daily bars; atomic JSON save. |
+| `internal/store` | Recent checks, hourly totals and response-time histograms; uptime and daily bars; atomic JSON save. |
 | `internal/monitor` | One goroutine per target, a semaphore for concurrency, and the event broker for live updates. |
 | `internal/notify` | Webhook, Discord and Slack formats, retries with backoff, sending in the background. |
 | `internal/metrics` | Prometheus text format written by hand: a handful of series need no client library. |
@@ -435,7 +471,13 @@ Some decisions:
   template. A browser that falls behind loses events instead of slowing the checks.
 - **Hourly totals, not every check.** 90 days of one-minute checks is about 130,000 results
   per target. Hourly totals are 2,160 rows and still give uptime and daily bars. The last 60
-  checks are kept one by one for the response-time line.
+  checks are kept one by one; the page draws them until
+  there are good checks in two of the 3-hour steps.
+- **Percentiles from a histogram, not from averages.** The median of a week can't be computed
+  from hourly averages, nor from hourly medians. Each hour therefore counts its response times
+  in buckets, each 10 % wider than the last (the idea of
+  [DDSketch](https://arxiv.org/abs/1908.10693)). Histograms add up, so any span of hours gives
+  its percentiles to within 5 %, and an hour takes a few numbers however many checks it had.
 - **Maintenance is decided when a check is recorded, not when the page is drawn.** The
   monitor turns a failure inside a window into a `maintenance` result before the store, the
   metrics and the incident tracker see it. So the history stays right if the window is later
@@ -507,6 +549,10 @@ show is on every rule, every rule links to the status page). The workflow itself
   one, a second entry for readers of the feed. A normal stop saves first.
 - The incident feed is one for the whole page, not per target, and doesn't announce maintenance
   ahead of time (the calendar does). A maintenance window removed from the config leaves it.
+- Response times are of good checks only: a timeout would say more about `timeout` than about the
+  target. Percentiles are within 5 %. After an update from v0.10.0 or older the chart begins with
+  the first checks, since older history files have only sums.
+- `expect_json` tests for equality only (no "less than"), and can't reach a key with a dot in it.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).
 - Email alerts are plain text, one email per incident change, sent with `AUTH PLAIN` only
   (what Gmail app passwords, Fastmail, Mailgun and most providers accept); no OAuth2 login,

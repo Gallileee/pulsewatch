@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **TCP checks:** `type: tcp` with `host: db.example.com:5432` is up while the port accepts
+  connections; `degraded_after` works for it too.
+- **JSON checks:** `expect_json` on an HTTP target lists values the answer must have
+  (`checks.database.ok: true`). A failure is published without the path or the values.
+- **A week of response times on the status page:** the median and the 95th percentile of every 3
+  hours, with a tooltip each, instead of a line of the last 60 checks (which stays until there
+  is enough history). `status.json` has the week's numbers as `response_7d`. The history file
+  gets a small histogram per hour; older files load as before, and v0.10.0 can read the new
+  ones.
+- **`pulsewatch -check-config`** says whether a config is right and lists its targets, without
+  checking or writing anything. Config errors now have the line of the target, alert or window,
+  and an unknown key names the likely one ("did you mean").
+- **An argument that isn't an option is an error now** (`pulsewatch demo`); it used to be
+  ignored, and Pulsewatch started with `pulsewatch.yaml`.
+- The demo has a JSON and a TCP target, and starts with a generated week of history.
+
 ## v0.10.0 — No addresses in public errors, and an incident feed (2026-12-23)
 
 - **Security: a failed check published the target's whole URL.** When a server closed the

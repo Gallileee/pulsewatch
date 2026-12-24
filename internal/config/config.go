@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/mail"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // time zones for repeating maintenance, also where the system has none
@@ -24,6 +26,7 @@ const (
 	TypeHTTP = "http"
 	TypeTLS  = "tls"
 	TypeDNS  = "dns"
+	TypeTCP  = "tcp"
 )
 
 // Alert formats.
@@ -270,11 +273,11 @@ type Target struct {
 	// ID is made from the name: lower case, dashes.
 	ID   string `yaml:"-"`
 	Name string `yaml:"name"`
-	// Type is http (the default), tls or dns.
+	// Type is http (the default), tls, dns or tcp.
 	Type string `yaml:"type"`
 	// URL to request (http).
 	URL string `yaml:"url"`
-	// Host to connect to (tls, host or host:port, 443 by default) or to resolve (dns).
+	// Host to connect to (tls: host or host:port, 443 by default; tcp: host:port) or to resolve (dns).
 	Host     string   `yaml:"host"`
 	Interval Duration `yaml:"interval"`
 	Timeout  Duration `yaml:"timeout"`
@@ -282,7 +285,10 @@ type Target struct {
 	ExpectStatus []int `yaml:"expect_status"`
 	// ExpectBody must appear in the response body.
 	ExpectBody string `yaml:"expect_body"`
-	// DegradedAfter: a slower answer counts as degraded (http).
+	// ExpectJSON: the answer must be JSON with these values. A key is the path to one, with dots
+	// between names and array indexes: checks.database.ok, items.0.id.
+	ExpectJSON map[string]JSONValue `yaml:"expect_json"`
+	// DegradedAfter: a slower answer or connection counts as degraded (http and tcp).
 	DegradedAfter Duration `yaml:"degraded_after"`
 	// WarnDays: a certificate that expires sooner is degraded (tls, 14 by default).
 	WarnDays int `yaml:"warn_days"`
@@ -308,13 +314,13 @@ func Parse(data []byte) (*Config, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("reading the config: %w", err)
+		return nil, readable(err)
 	}
 	if err := cfg.expand(); err != nil {
 		return nil, err
 	}
 	cfg.defaults()
-	if err := cfg.validate(); err != nil {
+	if err := cfg.validate(listItems(data)); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
@@ -349,6 +355,12 @@ func (c *Config) expand() error {
 		t := &c.Targets[i]
 		for _, s := range []*string{&t.Name, &t.URL, &t.Host, &t.ExpectBody} {
 			replace(s)
+		}
+		for path, value := range t.ExpectJSON {
+			if text, ok := value.Value.(string); ok {
+				replace(&text)
+				t.ExpectJSON[path] = JSONValue{text}
+			}
 		}
 	}
 	for i := range c.Maintenance {
@@ -415,9 +427,21 @@ func (c *Config) defaults() {
 	}
 }
 
-func (c *Config) validate() error {
+// validate lists every problem. items are the lists' items as written (see listItems).
+func (c *Config) validate(items map[string][]*yaml.Node) error {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	// item names the i-th item of a list, with its line: line 12: target "Web".
+	item := func(list string, i int, kind, name string) string {
+		where := fmt.Sprintf("%s[%d]", list, i)
+		if name != "" {
+			where = fmt.Sprintf("%s %q", kind, name)
+		}
+		if i < len(items[list]) {
+			where = fmt.Sprintf("line %d: %s", items[list][i].Line, where)
+		}
+		return where
+	}
 	if c.MaxConcurrent < 1 {
 		add("max_concurrent must be at least 1")
 	}
@@ -430,10 +454,7 @@ func (c *Config) validate() error {
 		}
 	}
 	for i, a := range c.Alerts {
-		where := fmt.Sprintf("alerts[%d]", i)
-		if a.Name != "" {
-			where = fmt.Sprintf("alert %q", a.Name)
-		}
+		where := item("alerts", i, "alert", a.Name)
 		switch a.Format {
 		case FormatWebhook, FormatDiscord, FormatSlack:
 			if !isHTTPURL(a.URL) {
@@ -452,10 +473,7 @@ func (c *Config) validate() error {
 	}
 	seen := map[string]bool{}
 	for i, t := range c.Targets {
-		where := fmt.Sprintf("targets[%d]", i)
-		if t.Name != "" {
-			where = fmt.Sprintf("target %q", t.Name)
-		}
+		where := item("targets", i, "target", t.Name)
 		if t.ID == "" {
 			add("%s: needs a name with a letter or digit", where)
 		} else if seen[t.ID] {
@@ -468,6 +486,9 @@ func (c *Config) validate() error {
 		if t.Timeout <= 0 || t.Timeout >= t.Interval {
 			add("%s: timeout must be more than 0 and less than the interval", where)
 		}
+		if len(t.ExpectJSON) == 0 && i < len(items["targets"]) && hasKey(items["targets"][i], "expect_json") {
+			add("%s: expect_json is empty: list the values to expect, or leave it out", where)
+		}
 		switch t.Type {
 		case TypeHTTP:
 			if !isHTTPURL(t.URL) {
@@ -478,8 +499,13 @@ func (c *Config) validate() error {
 					add("%s: expect_status %d isn't an HTTP status", where, code)
 				}
 			}
+			for _, path := range slices.Sorted(maps.Keys(t.ExpectJSON)) {
+				if slices.Contains(strings.Split(path, "."), "") {
+					add("%s: expect_json: %q isn't a path like status or checks.database.ok", where, path)
+				}
+			}
 			if t.Host != "" || t.WarnDays != 0 || len(t.ExpectAddresses) > 0 {
-				add("%s: host, warn_days and expect_addresses are for tls and dns targets", where)
+				add("%s: host, warn_days and expect_addresses are for tls, dns and tcp targets", where)
 			}
 		case TypeTLS:
 			if _, _, err := SplitHostPort(t.Host, "443"); err != nil {
@@ -497,18 +523,26 @@ func (c *Config) validate() error {
 					add("%s: expect_addresses: %q isn't an IP address", where, a)
 				}
 			}
+		case TypeTCP:
+			if _, port, err := SplitHostPort(t.Host, ""); err != nil || !isPort(port) {
+				add("%s: host isn't host:port, like db.example.com:5432", where) // not shown: it may be a pasted URL
+			}
+			if t.WarnDays != 0 || len(t.ExpectAddresses) > 0 {
+				add("%s: warn_days is for tls targets, expect_addresses for dns targets", where)
+			}
 		default:
-			add("%s: type %q isn't http, tls or dns", where, t.Type)
+			add("%s: type %q isn't http, tls, dns or tcp", where, t.Type)
 		}
-		if t.Type != TypeHTTP && (t.URL != "" || len(t.ExpectStatus) > 0 || t.ExpectBody != "" || t.DegradedAfter != 0) {
-			add("%s: url, expect_status, expect_body and degraded_after are for http targets", where)
+		if t.Type != TypeHTTP && (t.URL != "" || len(t.ExpectStatus) > 0 || t.ExpectBody != "" || len(t.ExpectJSON) > 0) {
+			add("%s: url, expect_status, expect_body and expect_json are for http targets", where)
+		}
+		if t.DegradedAfter != 0 && t.Type != TypeHTTP && t.Type != TypeTCP {
+			add("%s: degraded_after is for http and tcp targets", where)
 		}
 	}
 	for i, w := range c.Maintenance {
-		where := fmt.Sprintf("maintenance[%d]", i)
-		if w.Title != "" {
-			where = fmt.Sprintf("maintenance %q", w.Title)
-		} else {
+		where := item("maintenance", i, "maintenance", w.Title)
+		if w.Title == "" {
 			add("%s: needs a title (it's shown on the status page)", where)
 		}
 		switch {
@@ -567,6 +601,11 @@ func SplitHostPort(hostport, port string) (string, string, error) {
 		return "", "", errors.New("no host")
 	}
 	return host, p, nil
+}
+
+func isPort(s string) bool {
+	port, err := strconv.ParseUint(s, 10, 16)
+	return err == nil && port > 0
 }
 
 // emailProblems lists what's wrong with an email alert. The password is never part of a message.

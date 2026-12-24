@@ -17,7 +17,8 @@ var (
 	publicForms = regexp.MustCompile(`^(?:` + strings.Join([]string{
 		`HTTP \d{3}[A-Za-z' -]*`,
 		`HTTP \d{3}, slow: [0-9.hmnsµ]+ \(over [0-9.hmnsµ]+\)`,
-		`HTTP \d{3}, but the expected text is missing`,
+		`HTTP \d{3}, but (?:the expected text is missing|the answer isn't JSON|a JSON value isn't as expected)`,
+		`connected, slow: [0-9.hmnsµ]+ \(over [0-9.hmnsµ]+\)`,
 		`certificate valid until \d{1,2} [A-Z][a-z]{2} \d{4} \(-?\d+ days?\)`,
 		`certificate expires in -?\d+ days? \(\d{1,2} [A-Z][a-z]{2} \d{4}\)`,
 		`certificate: (?:not valid for the host name|signed by an unknown authority|expired or not yet valid|not valid)`,
@@ -26,7 +27,7 @@ var (
 		`(?:remote|local) error: tls: [a-z ]+`,
 	}, `|`) + `)$`)
 	publicPhrases = map[string]bool{
-		"": true, "EOF": true, "unexpected EOF": true, "stopped after 10 redirects": true, "no certificate": true, "no such host": true,
+		"": true, "EOF": true, "unexpected EOF": true, "stopped after 10 redirects": true, "no certificate": true, "connected": true, "no such host": true,
 		"DNS lookup failed": true, "resolves, but to none of the expected addresses": true, "bad request": true, "request failed": true,
 		"http: server gave HTTP response to HTTPS client": true, "tls: first record does not look like a TLS handshake": true,
 		"dial: i/o timeout": true, "read: i/o timeout": true, "write: i/o timeout": true,
@@ -35,8 +36,10 @@ var (
 	// Without a system call's name, only the ones known to be fixed.
 	systemError = regexp.MustCompile(`^(?:dial|read|write): (?:(?:connect|connectex|socket|bind|[gs]etsockopt|read|write|wsarecv|wsasend): [\p{L} ,'()-]+\.?|connection reset by peer|broken pipe|use of closed network connection|operation was canceled)$`)
 
-	requestURL   = regexp.MustCompile(`^[A-Z][a-z]+ "(?:[^"\\]|\\.)*": `) // url.Error
-	missingText  = regexp.MustCompile(`^(HTTP \d{3}), but the body doesn't contain "`)
+	requestURL  = regexp.MustCompile(`^[A-Z][a-z]+ "(?:[^"\\]|\\.)*": `) // url.Error
+	missingText = regexp.MustCompile(`^(HTTP \d{3}), but the body doesn't contain "`)
+	// Its path comes from the config, so the log may have it; the values never get in here.
+	jsonValue    = regexp.MustCompile(`^(HTTP \d{3}), but the JSON (?:value at|has nothing at) "`)
 	failedLookup = regexp.MustCompile(`^(?:dial: )?lookup \S+( on \S+)?: `)
 	noSuchHost   = regexp.MustCompile(`^[^\s/?@":]+: no such host$`)
 )
@@ -64,6 +67,9 @@ func publish(m string) (published string, loggable bool) {
 	}
 	if text := missingText.FindStringSubmatch(m); text != nil {
 		return text[1] + ", but the expected text is missing", false
+	}
+	if value := jsonValue.FindStringSubmatch(m); value != nil {
+		return value[1] + ", but a JSON value isn't as expected", true
 	}
 	switch {
 	case strings.HasPrefix(m, "bad request: "):

@@ -1,4 +1,5 @@
-// Package check runs one check of a target: an HTTP request, a TLS handshake or a DNS lookup.
+// Package check runs one check of a target: an HTTP request, a TLS handshake, a DNS lookup or a
+// TCP connection.
 package check
 
 import (
@@ -80,7 +81,7 @@ func New(t config.Target, opts Options) (Checker, error) {
 		}
 		return &HTTP{
 			ID: t.ID, URL: t.URL, Timeout: time.Duration(t.Timeout), ExpectStatus: t.ExpectStatus,
-			ExpectBody: t.ExpectBody, DegradedAfter: time.Duration(t.DegradedAfter), Client: client, Clock: opts.Clock,
+			ExpectBody: t.ExpectBody, ExpectJSON: t.ExpectJSON, DegradedAfter: time.Duration(t.DegradedAfter), Client: client, Clock: opts.Clock,
 		}, nil
 	case config.TypeTLS:
 		host, port, err := config.SplitHostPort(t.Host, "443")
@@ -100,6 +101,11 @@ func New(t config.Target, opts Options) (Checker, error) {
 			ID: t.ID, Host: t.Host, Timeout: time.Duration(t.Timeout), ExpectAddresses: t.ExpectAddresses,
 			Resolver: resolver, Clock: opts.Clock,
 		}, nil
+	case config.TypeTCP:
+		return &TCP{
+			ID: t.ID, Address: t.Host, Timeout: time.Duration(t.Timeout), DegradedAfter: time.Duration(t.DegradedAfter),
+			Clock: opts.Clock,
+		}, nil
 	}
 	return nil, fmt.Errorf("unknown check type %q", t.Type)
 }
@@ -111,12 +117,13 @@ type HTTP struct {
 	Timeout       time.Duration
 	ExpectStatus  []int
 	ExpectBody    string
+	ExpectJSON    map[string]config.JSONValue
 	DegradedAfter time.Duration
 	Client        *http.Client
 	Clock         clock.Clock
 }
 
-// maxBody is how much of a body is read when looking for ExpectBody.
+// maxBody is how much of a body is read when looking for ExpectBody or ExpectJSON.
 const maxBody = 1 << 20
 
 // Check requests the URL.
@@ -139,7 +146,7 @@ func (h *HTTP) check(ctx context.Context) Result {
 	defer resp.Body.Close()
 	r.Code = resp.StatusCode
 	var body []byte
-	if h.ExpectBody != "" {
+	if h.ExpectBody != "" || len(h.ExpectJSON) > 0 {
 		body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	} else {
 		_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
@@ -155,6 +162,12 @@ func (h *HTTP) check(ctx context.Context) Result {
 	if h.ExpectBody != "" && !strings.Contains(string(body), h.ExpectBody) {
 		r.Status, r.Message = Down, fmt.Sprintf("HTTP %d, but the body doesn't contain %q", resp.StatusCode, h.ExpectBody)
 		return r
+	}
+	if len(h.ExpectJSON) > 0 {
+		if problem := jsonProblem(body, h.ExpectJSON); problem != "" {
+			r.Status, r.Message = Down, fmt.Sprintf("HTTP %d, but %s", resp.StatusCode, problem)
+			return r
+		}
 	}
 	r.Status, r.Message = Up, fmt.Sprintf("HTTP %d", resp.StatusCode)
 	if h.DegradedAfter > 0 && r.Latency > h.DegradedAfter {
@@ -257,6 +270,37 @@ func (d *DNS) check(ctx context.Context) Result {
 		return r
 	}
 	r.Status, r.Message = Up, "resolves to "+strings.Join(addrs, ", ")
+	return r
+}
+
+// TCP opens a connection and closes it.
+type TCP struct {
+	ID            string
+	Address       string // host:port
+	Timeout       time.Duration
+	DegradedAfter time.Duration
+	Clock         clock.Clock
+}
+
+// Check connects: down if nothing accepts the connection in time, degraded if it takes longer
+// than DegradedAfter. Nothing is sent, so it says the port is open, not that the service works.
+func (t *TCP) Check(ctx context.Context) Result { return public(t.check(ctx)) }
+
+func (t *TCP) check(ctx context.Context) Result {
+	r := Result{TargetID: t.ID, At: t.Clock.Now()}
+	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
+	defer cancel()
+	start := time.Now()
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", t.Address)
+	if err != nil {
+		return down(r, start, "%s", describe(ctx, err, t.Timeout))
+	}
+	r.Latency = time.Since(start)
+	conn.Close()
+	r.Status, r.Message = Up, "connected"
+	if t.DegradedAfter > 0 && r.Latency > t.DegradedAfter {
+		r.Status, r.Message = Degraded, fmt.Sprintf("connected, slow: %s (over %s)", round(r.Latency), t.DegradedAfter)
+	}
 	return r
 }
 

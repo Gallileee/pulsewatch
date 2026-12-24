@@ -17,8 +17,9 @@ docker compose logs pulsewatch | grep 'target=<id>'
 # level=INFO msg=check target=closed-port status=down message="dial: connect: connection refused"
 ```
 
-The status page and the alerts leave out hosts and addresses. When one of those is what failed
-(a DNS name, a certificate), the log line of a running Pulsewatch has it as `detail`.
+The status page and the alerts leave out hosts, addresses and JSON paths. When one of those is
+what failed (a DNS name, a certificate, a value in a JSON answer), the log line of a running
+Pulsewatch has it as `detail`.
 
 ## PulsewatchTargetDown
 
@@ -27,7 +28,8 @@ window. Users of that service most likely can't reach it.
 
 **Check:**
 1. The `message` of the latest checks (log, or the status page entry): a refused connection,
-   a timeout, a DNS error, a status code or a missing `expect_body` text each point somewhere
+   a timeout, a DNS error, a status code, a missing `expect_body` text or a wrong JSON value (the
+   log has its path as `detail`) each point somewhere
    else.
 2. Open the URL yourself, from another network if you can. If it works there, the problem is
    between Pulsewatch and the target (firewall, DNS on the Pulsewatch host, a proxy).

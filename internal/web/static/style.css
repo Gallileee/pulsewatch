@@ -15,6 +15,7 @@
   --bar-none: #d9dde3;
   --bar-minor: #8bc79f;
   --accent: #2f6fdb;
+  --accent-soft: #c3d6f7;
   --maint: #4a5bd4;
   --maint-soft: #e8eafc;
   --radius: 12px;
@@ -39,6 +40,7 @@
     --bar-none: #2e333c;
     --bar-minor: #2f7a4b;
     --accent: #7aa7ff;
+    --accent-soft: #2c4270;
     --maint: #9aa5ff;
     --maint-soft: #22264a;
   }
@@ -223,6 +225,43 @@ h3 { font-size: 1.05rem; margin: 0; }
 
 .spark figcaption { font-size: 0.75rem; }
 
+.response { margin: 16px 0 0; }
+
+.response figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-bottom: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.response figcaption span:first-child { margin-right: auto; }
+.response b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+.key::before {
+  content: "";
+  display: inline-block;
+  width: 12px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.key-median::before { height: 2px; background: var(--accent); }
+.key-p95::before { height: 10px; border-radius: 2px; background: var(--accent-soft); }
+
+.response svg {
+  width: 100%;
+  height: 56px;
+  display: block;
+  border-bottom: 1px solid var(--line);
+}
+
+.response .band { fill: var(--accent-soft); }
+.response .median { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.response rect { fill: transparent; }
+.response rect:hover { fill: var(--text); fill-opacity: 0.08; }
+
 .incidents { margin: 32px 0; }
 .maintenance { margin: 0 0 24px; }
 .maintenance h2 { font-size: 1.1rem; }
@@ -252,6 +291,7 @@ h3 { font-size: 1.05rem; margin: 0; }
 @media (max-width: 520px) {
   .bars { gap: 1px; height: 28px; }
   .uptimes { gap: 16px; }
+  .response figcaption span:first-child { flex-basis: 100%; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
