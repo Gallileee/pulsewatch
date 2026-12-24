@@ -1,5 +1,19 @@
 # Progress log
 
+## 2026-12-24: TCP and JSON checks, a week of response times, `-check-config`
+
+Plan: docs/plans/2026-12-24-checks-and-response-times.md.
+
+Done:
+- `check.TCP` and `expect_json` (`internal/check/json.go`). The public messages are new forms on the
+  allowlist in `public.go`; the JSON path goes to the log's `detail` only.
+- `store.Latencies`: a histogram per hour, kept 8 days, dropped when a new hour begins.
+  `internal/web/response.go` draws it in steps of 3 hours, with gaps where there's no data.
+- `config.validate` gets the line of each list item from a second parse into nodes (decoding the
+  items as nodes would lose the check for unknown keys).
+
+Next steps: as in the entry below.
+
 ## 2026-12-22: undeliverable alerts, an incident feed, a faster compose job
 
 Plan: docs/plans/2026-12-22-incident-feed.md.

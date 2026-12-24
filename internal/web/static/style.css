@@ -291,6 +291,7 @@ h3 { font-size: 1.05rem; margin: 0; }
 @media (max-width: 520px) {
   .bars { gap: 1px; height: 28px; }
   .uptimes { gap: 16px; }
+  .response figcaption span:first-child { flex-basis: 100%; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

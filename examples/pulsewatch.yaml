@@ -63,6 +63,17 @@ targets:
     host: github.com
     interval: 5m
 
+  # A health endpoint that answers JSON, and a port that isn't HTTP:
+  # - name: Accounts API
+  #   url: https://accounts.example.com/health
+  #   expect_json:                  # path: value (text, number, true, false or null)
+  #     status: ok
+  #     checks.database.ok: true
+  # - name: Database
+  #   type: tcp
+  #   host: db.example.com:5432
+  #   degraded_after: 500ms
+
   # With the Compose alerts profile: are the Prometheus alerts being delivered? Asks Prometheus
   # for an Alertmanager that is up, and gets nothing while PulsewatchNotificationsFailing fires,
   # Alertmanager is down or Prometheus is. Pulsewatch then alerts through its own channel (alerts,
