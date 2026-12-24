@@ -117,7 +117,7 @@ targets:
 		`target "web": another target has the same name`,
 		`target "Cert": host "https://example.com/"`,
 		`expect_addresses: "not-an-ip"`,
-		`target "Name": url, expect_status, expect_body and degraded_after are for http targets`,
+		`target "Name": url, expect_status, expect_body and expect_json are for http targets`,
 		`target "!!!": needs a name`,
 		`type "ping"`,
 	} {
