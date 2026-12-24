@@ -2,6 +2,7 @@ package check
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -105,4 +106,30 @@ func TestTCP(t *testing.T) {
 		t.Errorf("unknown host: %+v", r)
 	}
 	assertPublic(t, "unknown host", r)
+}
+
+func TestJSONNumbersAreComparedExactly(t *testing.T) {
+	for _, c := range []struct {
+		got   string
+		want  any
+		match bool
+	}{
+		{"9223372036854775809", uint64(9223372036854775808), false},
+		{"9223372036854775808", uint64(9223372036854775808), true},
+		{"9223372036854775809.0", uint64(9223372036854775808), false},
+		{"18446744073709551616", uint64(18446744073709551615), false},
+		{"18446744073709551617", json.Number("18446744073709551616"), false},
+		{"18446744073709551616", json.Number("18446744073709551616"), true},
+		{"-9223372036854775809", int64(-9223372036854775808), false},
+		{"9007199254740993", json.Number("9007199254740992.0"), false},
+		{"-0", 0, true}, {"0", json.Number("-0.0"), true}, {"-0.0e5", 0, true}, {"-1", 1, false},
+		{"0e999999999999999999999", 0, true},
+		{"1e3", 1000, true}, {"1000", json.Number("1e+3"), true}, {"12.50", json.Number("12.5"), true}, {"0.05", json.Number(".05"), true},
+		{"100", 1, false}, {"1e999999999", 1, false}, {"1e99999999999999999999", 1, false}, {"1e-999999999", 0, false},
+	} {
+		problem := jsonProblem([]byte(`{"n":`+c.got+`}`), map[string]config.JSONValue{"n": {Value: c.want}})
+		if (problem == "") != c.match {
+			t.Errorf("%s = %v: %q, want a match: %v", c.got, c.want, problem, c.match)
+		}
+	}
 }

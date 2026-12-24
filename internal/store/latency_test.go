@@ -3,6 +3,7 @@ package store
 import (
 	"math"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -89,5 +90,27 @@ func TestLatenciesPerStep(t *testing.T) {
 	}
 	if h := st.series["web"].Hours[1]; h.Checks != 1 || h.LatencyMs != 100 {
 		t.Errorf("totals %+v", h)
+	}
+}
+
+func TestLoadDropsImpossibleLatencies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	text := `{"version":1,"series":{"web":{"recent":[],"hours":[{"start":0,"checks":3,"up":3,"latency_ms":300,
+		"latencies":{"49":3,"50":-2,"51":0,"100000":5,"-100000":5,"52":9223372036854775807}}]}}}`
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := st.Latencies("web", time.Unix(0, 0), time.Hour, 1)[0]; len(l) != 1 || l[49] != 3 {
+		t.Errorf("kept %v", l)
+	}
+	l := Latencies{}
+	l.add(math.MaxFloat64)
+	l.clean()
+	if len(l) != 1 || math.IsInf(l.Quantile(1), 0) {
+		t.Errorf("a recorded time is dropped when loaded: %v", l)
 	}
 }

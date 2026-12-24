@@ -380,8 +380,8 @@ func Load(path string) (*Store, error) {
 	return s, nil
 }
 
-// clean makes the loaded messages publishable: versions up to v0.9.0 saved errors with the whole
-// URL in them.
+// clean makes the loaded messages publishable (versions up to v0.9.0 saved errors with the whole
+// URL in them) and drops response times that can't be.
 func (s *Store) clean() {
 	incident := func(i *incident.Incident) {
 		i.Cause, i.LastMessage = check.Public(i.Cause), check.Public(i.LastMessage)
@@ -389,6 +389,9 @@ func (s *Store) clean() {
 	for _, sr := range s.series {
 		if sr.Last != nil {
 			sr.Last.Message = check.Public(sr.Last.Message)
+		}
+		for _, h := range sr.Hours {
+			h.Latencies.clean()
 		}
 	}
 	for i := range s.incidents {

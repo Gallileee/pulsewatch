@@ -19,11 +19,17 @@ type Latencies map[int]int
 
 const (
 	bucketGrowth = 1.1
-	minLatency   = 0.1 // ms; what is faster counts as this
+	minLatency   = 0.1  // ms; what is faster counts as this
+	maxLatency   = 1e10 // ms, almost 4 months; what is slower counts as this
+	maxHourly    = 1e6  // more checks than an hour can have
 )
 
 func (l Latencies) add(ms float64) {
-	l[int(math.Ceil(math.Log(max(ms, minLatency))/math.Log(bucketGrowth)))]++
+	l[bucket(ms)]++
+}
+
+func bucket(ms float64) int {
+	return int(math.Ceil(math.Log(min(max(ms, minLatency), maxLatency)) / math.Log(bucketGrowth)))
 }
 
 // Count is the number of response times.
@@ -84,4 +90,12 @@ func (sr *Series) dropLatencies(cutoff int64) {
 			sr.Hours[i].Latencies = nil
 		}
 	}
+}
+
+// clean drops what no check can have recorded, from a damaged or edited history file: such a
+// bucket could be infinitely slow, and such a count could overflow.
+func (l Latencies) clean() {
+	maps.DeleteFunc(l, func(i, count int) bool {
+		return i < bucket(minLatency) || i > bucket(maxLatency) || count <= 0 || count > maxHourly
+	})
 }

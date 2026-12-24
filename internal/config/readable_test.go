@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -73,7 +74,7 @@ targets:
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]any{"status": "ok", "version": "v2", "quoted": "1", "count": 3, "ratio": 0.5,
+	for path, want := range map[string]any{"status": "ok", "version": "v2", "quoted": "1", "count": 3, "ratio": json.Number("0.5"),
 		"checks.database.ok": true, "error": nil, "day": "2026-12-24"} {
 		got, ok := cfg.Targets[0].ExpectJSON[path]
 		if !ok || got.Value != want {
@@ -113,5 +114,41 @@ func TestTCPTarget(t *testing.T) {
 	}
 	if _, err := Parse([]byte("targets:\n  - {name: a, type: dns, host: a.test, degraded_after: 1s}\n")); err == nil || !strings.Contains(err.Error(), "degraded_after") {
 		t.Errorf("degraded_after on dns: %v", err)
+	}
+}
+
+func TestExpectJSONThatChecksNothing(t *testing.T) {
+	for _, fields := range []string{"expect_json:", "expect_json: {}", "expect_json: null", "<<: {expect_json: {}}"} {
+		_, err := Parse([]byte("targets:\n  - name: a\n    url: http://a.test\n    " + fields + "\n"))
+		if err == nil || !strings.Contains(err.Error(), `line 2: target "a": expect_json is empty`) {
+			t.Errorf("%s: %v", fields, err)
+		}
+	}
+	for _, bad := range []string{"1e999", "-1e999", "1e99999999999"} {
+		_, err := Parse([]byte("targets:\n  - name: a\n    url: http://a.test\n    expect_json: {n: " + bad + "}\n"))
+		if err == nil || !strings.Contains(err.Error(), "expect_json") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	cfg, err := Parse([]byte("targets:\n  - name: a\n    url: http://a.test\n    expect_json: {text: '1e999', big: 18446744073709551616}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := cfg.Targets[0].ExpectJSON; v["text"].Value != "1e999" || v["big"].Value != json.Number("18446744073709551616") {
+		t.Errorf("%#v", v)
+	}
+}
+
+func TestTypeErrorsLeaveTheValueOut(t *testing.T) {
+	for _, text := range []string{
+		"targets:\n  - name: a\n    expect_json: S3CRET`x\n",
+		"targets:\n  - name: a\n    expect_json: \"S3CRET\\nx\"\n",
+		"targets:\n  - name: a\n    expect_status: S3CRET\n",
+		"alerts: S3CRET\n",
+	} {
+		_, err := Parse([]byte(text))
+		if err == nil || !strings.Contains(err.Error(), "line ") || strings.Contains(err.Error(), "S3CRET") {
+			t.Errorf("%q: %v", text, err)
+		}
 	}
 }

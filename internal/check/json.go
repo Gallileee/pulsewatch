@@ -73,24 +73,46 @@ func sameValue(got, want any) bool {
 	return false // an object or an array
 }
 
+// sameNumber compares the numbers as written, digit by digit, so that large integers aren't
+// rounded: 1.0 is 1 and 1e3 is 1000.
 func sameNumber(got json.Number, want any) bool {
 	switch want.(type) {
-	case int, int64, uint64, float64:
+	case int, int64, uint64, float64, json.Number:
 	default:
 		return false
 	}
-	text := fmt.Sprint(want)
-	if got.String() == text {
-		return true
+	a, ok := parseDecimal(got.String())
+	b, ok2 := parseDecimal(fmt.Sprint(want))
+	return ok && ok2 && a == b
+}
+
+// decimal is ±0.digits × 10^exponent, without zeros at either end of digits. The exponent is
+// never written out: a server may send 1e999999999.
+type decimal struct {
+	negative bool
+	digits   string
+	exponent int64
+}
+
+// parseDecimal reads a JSON or YAML number; ok is false when the exponent is absurd.
+func parseDecimal(s string) (d decimal, ok bool) {
+	s, d.negative = strings.CutPrefix(s, "-")
+	mantissa, exponent := s, ""
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mantissa, exponent = s[:i], s[i+1:]
 	}
-	_, isFloat := want.(float64)
-	if _, err := got.Int64(); err == nil && !isFloat {
-		return false // two integers: comparing them as floats would round
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return decimal{}, true // zero, also -0 and 0e9
 	}
-	g, err := got.Float64()
-	if err != nil {
-		return false
+	if exponent != "" {
+		var err error
+		if d.exponent, err = strconv.ParseInt(exponent, 10, 32); err != nil {
+			return decimal{}, false
+		}
 	}
-	w, err := strconv.ParseFloat(text, 64)
-	return err == nil && g == w
+	d.exponent += int64(len(digits) - len(fraction))
+	d.digits = strings.TrimRight(digits, "0")
+	return d, true
 }

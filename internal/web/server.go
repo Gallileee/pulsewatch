@@ -170,12 +170,18 @@ func (s *Server) page(name string) http.HandlerFunc {
 }
 
 func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
+	data, err := json.MarshalIndent(s.build(), "", "  ")
+	if err != nil {
+		if s.Log != nil {
+			s.Log.Error("writing the status as JSON", "error", err)
+		}
+		http.Error(w, "the status can't be written as JSON", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Access-Control-Allow-Origin", "*") // public data: other pages may embed it
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(s.build())
+	_, _ = w.Write(append(data, '\n'))
 }
 
 // calendar serves the maintenance windows for calendar apps to subscribe to.

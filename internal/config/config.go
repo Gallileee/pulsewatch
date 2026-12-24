@@ -320,7 +320,7 @@ func Parse(data []byte) (*Config, error) {
 		return nil, err
 	}
 	cfg.defaults()
-	if err := cfg.validate(itemLines(data)); err != nil {
+	if err := cfg.validate(listItems(data)); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
@@ -427,8 +427,8 @@ func (c *Config) defaults() {
 	}
 }
 
-// validate lists every problem. lines are where the items of each list start (see itemLines).
-func (c *Config) validate(lines map[string][]int) error {
+// validate lists every problem. items are the lists' items as written (see listItems).
+func (c *Config) validate(items map[string][]*yaml.Node) error {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	// item names the i-th item of a list, with its line: line 12: target "Web".
@@ -437,8 +437,8 @@ func (c *Config) validate(lines map[string][]int) error {
 		if name != "" {
 			where = fmt.Sprintf("%s %q", kind, name)
 		}
-		if i < len(lines[list]) {
-			where = fmt.Sprintf("line %d: %s", lines[list][i], where)
+		if i < len(items[list]) {
+			where = fmt.Sprintf("line %d: %s", items[list][i].Line, where)
 		}
 		return where
 	}
@@ -485,6 +485,9 @@ func (c *Config) validate(lines map[string][]int) error {
 		}
 		if t.Timeout <= 0 || t.Timeout >= t.Interval {
 			add("%s: timeout must be more than 0 and less than the interval", where)
+		}
+		if len(t.ExpectJSON) == 0 && i < len(items["targets"]) && hasKey(items["targets"][i], "expect_json") {
+			add("%s: expect_json is empty: list the values to expect, or leave it out", where)
 		}
 		switch t.Type {
 		case TypeHTTP:

@@ -25,7 +25,7 @@ Date: 2026-12-24.
 
 1. A public message names no port, path, expected value or answer. The log's `detail` may name
    the JSON path (it's from the config), never a value.
-2. JSON: types must match (`"1"` isn't `1`), integers are compared exactly, `1.0` equals `1`;
+2. JSON: types must match (`"1"` isn't `1`), numbers are compared exactly, `1.0` equals `1`;
    an answer that isn't one JSON document is down.
 3. Percentiles are within 5 % of the exact ones. Failed checks aren't in them. An older history
    file loads, and gaps in the data are gaps in the chart.

@@ -1,18 +1,20 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
-// JSONValue is a value expected in a JSON answer: a string, bool, int, int64, uint64, float64 or
-// nil (null).
+// JSONValue is a value expected in a JSON answer: a string, bool, int, int64, uint64, json.Number
+// (a fraction or a larger integer, as written) or nil (null).
 type JSONValue struct{ Value any }
 
 // UnmarshalYAML reads a scalar. YAML's null never gets here: it leaves the zero value, nil.
@@ -27,25 +29,52 @@ func (v *JSONValue) UnmarshalYAML(node *yaml.Node) error {
 		if err := node.Decode(&v.Value); err != nil {
 			return problem
 		}
-		if f, ok := v.Value.(float64); ok && (math.IsInf(f, 0) || math.IsNaN(f)) {
-			return problem
+		if f, ok := v.Value.(float64); ok {
+			if math.IsInf(f, 0) || math.IsNaN(f) {
+				return problem
+			}
+			v.Value = json.Number(strings.TrimPrefix(strings.ReplaceAll(node.Value, "_", ""), "+"))
 		}
 	default: // also a date, which JSON has as text
+		// YAML reads a number too large for a float as text: 1e999.
+		if node.Style == 0 && number.MatchString(node.Value) {
+			return problem
+		}
 		v.Value = node.Value
 	}
 	return nil
 }
 
-// itemLines finds the line on which each item of the config's lists starts, by the list's key.
-func itemLines(data []byte) map[string][]int {
-	lines := map[string][]int{}
+var number = regexp.MustCompile(`^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$`)
+
+// hasKey reports whether a mapping has the key, itself or merged in (<<). Decoded, a key with
+// nothing after it looks the same as none.
+func hasKey(node *yaml.Node, key string) bool {
+	switch node.Kind {
+	case yaml.AliasNode:
+		return hasKey(node.Alias, key)
+	case yaml.SequenceNode: // several mappings merged: <<: [*a, *b]
+		return slices.ContainsFunc(node.Content, func(n *yaml.Node) bool { return hasKey(n, key) })
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if k := node.Content[i].Value; k == key || k == "<<" && hasKey(node.Content[i+1], key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// listItems finds the items of the config's lists, by the list's key: their lines and what was written.
+func listItems(data []byte) map[string][]*yaml.Node {
+	items := map[string][]*yaml.Node{}
 	var document yaml.Node
 	if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
-		return lines
+		return items
 	}
 	root := document.Content[0]
 	if root.Kind != yaml.MappingNode {
-		return lines
+		return items
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		list := root.Content[i+1]
@@ -55,12 +84,13 @@ func itemLines(data []byte) map[string][]int {
 		if list.Kind != yaml.SequenceNode {
 			continue
 		}
-		for _, item := range list.Content {
-			lines[root.Content[i].Value] = append(lines[root.Content[i].Value], item.Line)
-		}
+		items[root.Content[i].Value] = list.Content
 	}
-	return lines
+	return items
 }
+
+// wrongType is followed by the value, which may be a secret: it isn't shown.
+var wrongType = regexp.MustCompile("(?s)^(line \\d+: cannot unmarshal \\S+) `.*` (into .+)$")
 
 var unknownField = regexp.MustCompile(`^(line \d+): field (.+) not found in type config\.(\w+)$`)
 
@@ -79,7 +109,7 @@ func readable(err error) error {
 				text += fmt.Sprintf("; did you mean %q?", near)
 			}
 		}
-		errs = append(errs, errors.New(text))
+		errs = append(errs, errors.New(wrongType.ReplaceAllString(text, "$1 $2")))
 	}
 	return fmt.Errorf("reading the config: %w", errors.Join(errs...))
 }

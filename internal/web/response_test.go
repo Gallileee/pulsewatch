@@ -102,3 +102,12 @@ func TestNoExpectedJSONInTheOutput(t *testing.T) {
 		t.Errorf("%s %v", data, err)
 	}
 }
+
+func TestStatusThatCannotBeWrittenIsAnError(t *testing.T) {
+	st := store.New()
+	st.Record(check.Result{TargetID: "web", At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), Status: check.Up}) // no such year in JSON
+	s, _ := newServer(st)
+	if rec := get(t, s.Handler(), "/api/status"); rec.Code != 500 || rec.Body.Len() == 0 {
+		t.Errorf("%d, %d bytes", rec.Code, rec.Body.Len())
+	}
+}
