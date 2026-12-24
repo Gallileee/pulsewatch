@@ -65,3 +65,19 @@ func TestStart(t *testing.T) {
 		t.Errorf("%d", resp.StatusCode)
 	}
 }
+
+func TestHistoryIsAWeekUpToNow(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	history := History([]string{"web", "search"}, "search", now)
+	if len(history) != 2*7*24*4 {
+		t.Fatalf("%d checks", len(history))
+	}
+	if first, last := history[0].At, history[len(history)-1].At; !first.Equal(now.AddDate(0, 0, -7)) || !last.Before(now) {
+		t.Errorf("from %s to %s", first, last)
+	}
+	for _, r := range history {
+		if (r.Latency > 100*time.Millisecond) != (r.TargetID == "search") {
+			t.Fatalf("%+v", r)
+		}
+	}
+}

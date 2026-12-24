@@ -79,7 +79,24 @@
       {{range .Days}}<span class="bar bar-{{.Class}}" title="{{.Label}}"></span>{{end}}
     </div>
     <div class="bars-legend muted"><span>90 days ago</span><span>Today</span></div>
-    {{if .Spark}}
+    {{if and .Response .Response.Chart}}
+    {{with .Response}}
+    <figure class="response">
+      <figcaption>
+        <span>Response time, last 7 days</span>
+        <span class="key key-median">Median <b>{{ms .MedianMs}}</b></span>
+        <span class="key key-p95">95 % within <b>{{ms .P95Ms}}</b></span>
+      </figcaption>
+      {{with .Chart}}
+      <svg viewBox="0 0 {{.Width}} {{.Height}}" preserveAspectRatio="none" aria-hidden="true">
+        <path class="band" d="{{.Band}}"/><path class="median" d="{{.Median}}"/>
+        {{$height := .Height}}{{range .Steps}}<rect x="{{.X}}" width="{{.Width}}" height="{{$height}}"><title>{{.Label}}</title></rect>{{end}}
+      </svg>
+      <div class="bars-legend muted"><span>7 days ago</span><span>Scale: 0 to {{ms .TopMs}}</span><span>Now</span></div>
+      {{end}}
+    </figure>
+    {{end}}
+    {{else if .Spark}}
     <figure class="spark">
       <svg viewBox="0 0 240 40" preserveAspectRatio="none" aria-hidden="true"><path d="{{.Spark}}"/></svg>
       <figcaption class="muted">Response time, last {{count (len .Recent) "check"}} (peak {{ms .SparkMax}})</figcaption>

@@ -44,6 +44,8 @@ type Hour struct {
 	// Maintenance counts the failed checks during planned maintenance; they aren't in Checks,
 	// so they don't count against the uptime.
 	Maintenance int `json:"maintenance,omitempty"`
+	// Latencies are the good checks' response times, kept for LatencyRetention.
+	Latencies Latencies `json:"latencies,omitempty"`
 }
 
 // Good is the number of checks that weren't down.
@@ -121,6 +123,7 @@ func (s *Store) Record(r check.Result) {
 	start := r.At.UTC().Truncate(time.Hour).Unix()
 	if n := len(sr.Hours); n == 0 || sr.Hours[n-1].Start != start {
 		sr.Hours = append(sr.Hours, Hour{Start: start})
+		sr.dropLatencies(r.At.Add(-LatencyRetention).Unix())
 	}
 	h := &sr.Hours[len(sr.Hours)-1]
 	switch r.Status {
@@ -134,6 +137,12 @@ func (s *Store) Record(r check.Result) {
 	if r.Status != check.Maintenance {
 		h.Checks++
 		h.LatencyMs += ms
+	}
+	if r.Status == check.Up || r.Status == check.Degraded {
+		if h.Latencies == nil {
+			h.Latencies = Latencies{}
+		}
+		h.Latencies.add(ms)
 	}
 	cutoff := r.At.Add(-Retention).Unix()
 	drop := 0

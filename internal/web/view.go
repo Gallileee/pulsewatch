@@ -58,7 +58,10 @@ type TargetView struct {
 	Uptime7d       float64   `json:"uptime_7d"`
 	Uptime90d      float64   `json:"uptime_90d"`
 	Days           []DayView `json:"days"`
-	// Spark is the SVG path of the recent latencies, Spark max their highest (ms).
+	// Response is the last week's response times; without a good check there are none.
+	Response *ResponseView `json:"response_7d,omitempty"`
+	// Spark is the SVG path of the recent latencies, Spark max their highest (ms). It's shown
+	// until Response has a chart.
 	Spark    string        `json:"-"`
 	SparkMax float64       `json:"-"`
 	Recent   []store.Point `json:"recent"`
@@ -138,6 +141,7 @@ func Build(title string, targets []config.Target, windows []config.Maintenance, 
 		for _, d := range st.Days(t.ID, DaysShown, now) {
 			v.Days = append(v.Days, dayView(d))
 		}
+		v.Response = responseView(st, t.ID, now)
 		v.Recent = st.Recent(t.ID)
 		v.Spark, v.SparkMax = sparkline(v.Recent, 240, 40)
 		p.Targets = append(p.Targets, v)
