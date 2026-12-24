@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.11.0 — TCP and JSON checks, a week of response times, and -check-config (2026-12-24)
 
 - **TCP checks:** `type: tcp` with `host: db.example.com:5432` is up while the port accepts
   connections; `degraded_after` works for it too.
