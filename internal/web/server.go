@@ -160,16 +160,18 @@ func (s *Server) build() Page {
 }
 
 func (s *Server) page(name string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		if err := s.tmpl.ExecuteTemplate(w, name, s.build()); err != nil && s.Log != nil {
+		body, done := compressed(w, r)
+		defer done()
+		if err := s.tmpl.ExecuteTemplate(body, name, s.build()); err != nil && s.Log != nil {
 			s.Log.Error("rendering the page", "template", name, "error", err)
 		}
 	}
 }
 
-func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	data, err := json.MarshalIndent(s.build(), "", "  ")
 	if err != nil {
 		if s.Log != nil {
@@ -181,7 +183,9 @@ func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Access-Control-Allow-Origin", "*") // public data: other pages may embed it
-	_, _ = w.Write(append(data, '\n'))
+	body, done := compressed(w, r)
+	defer done()
+	_, _ = body.Write(append(data, '\n'))
 }
 
 // calendar serves the maintenance windows for calendar apps to subscribe to.
