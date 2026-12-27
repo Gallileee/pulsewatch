@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The status page and its JSON are sent gzipped** to clients that accept it. An open page fetches
+  its live part again after the checks, at most once a second: with ten targets and 90 days of history
+  that is 14 kB each time instead of 182 kB, for about 0.5 ms more work on the server.
+
 ## v0.11.0 — TCP and JSON checks, a week of response times, and -check-config (2026-12-24)
 
 - **TCP checks:** `type: tcp` with `host: db.example.com:5432` is up while the port accepts

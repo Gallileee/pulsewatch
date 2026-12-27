@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-12-27: compressed live page
+
+- `internal/web/compress.go` gzips `/`, `/partials/live` and `/api/status` (level 5, pooled writers).
+  Not the event stream (it has to be flushed), nor the incident feed (its ETag is for one encoding).
+- Measured on ten targets with a check every 5 minutes for 90 days: 182 kB -> 14 kB per refresh; on the
+  demo 104 kB -> 8 kB. Building the page takes about 7 ms, half of it the response-time charts; writing the
+  history once a minute 18 ms for 1.7 MB. Both left as they are.
+
 ## 2026-12-24: TCP and JSON checks, a week of response times, `-check-config`
 
 Plan: docs/plans/2026-12-24-checks-and-response-times.md.
