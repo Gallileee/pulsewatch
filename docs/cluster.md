@@ -1,0 +1,110 @@
+# Several Pulsewatches as one
+
+One Pulsewatch is one place. When its machine dies, nobody hears about anything. When only its own
+network fails, everything looks down and every alert is false. A cluster is three or more of them in
+different places that check the same targets, agree on what they saw and keep one history.
+
+![A cluster's status page](cluster.png)
+
+## Setting one up
+
+Give every node the same config file with a `cluster:` block, and tell each which one it is:
+
+```yaml
+cluster:
+  node: ${PULSEWATCH_NODE}      # prague on one, frankfurt on another
+  listen: ":8081"               # for the other nodes; not the status page's port
+  secret: ${PULSEWATCH_SECRET}  # the same on all of them: openssl rand -hex 32
+  data_dir: cluster             # each node's own; the history is in it
+  nodes:
+    - {name: prague, url: "http://10.0.0.1:8081"}
+    - {name: frankfurt, url: "http://10.0.0.2:8081"}
+    - {name: helsinki, url: "http://10.0.0.3:8081"}
+```
+
+Start them all: the first start needs every node, later ones only a majority. Then any node's status page
+is the status page. [examples/cluster](../examples/cluster) runs three on one machine with Compose.
+
+- `data_file` isn't used in a cluster (having both is an error), and the history of a single Pulsewatch
+  isn't taken over.
+- `-once` doesn't work with it: the nodes have to keep running.
+- The nodes may be reached under different URLs from different places, so `url` may differ in each file.
+
+| Nodes | Work while | Can lose |
+| --- | --- | --- |
+| 2 | both are there | none: this only helps against false alerts |
+| 3 | 2 are there | 1 |
+| 5 | 3 are there | 2 |
+
+## What it does
+
+- **A target is down when a majority of all nodes saw it down.** If fewer did, it is degraded, with "down
+  from 1 of 3 locations: ..." as the message, and nobody is woken up. The card shows what each node saw.
+- **An outage makes one incident and one alert,** also when the leader dies in the middle of it. An alert
+  waits in the shared history until it has gone out, so the next leader sends what the last one couldn't.
+  If a leader is killed in the moment between sending an alert and noting that it did, the alert comes twice.
+- **The nodes watch each other.** One that is silent for about a minute is an incident with an alert:
+  "Pulsewatch in helsinki is down: no word from it".
+- **A node that can't reach a majority says so.** Its page shows "Not up to date", `/healthz` answers 503,
+  and after three minutes it sends an alert of its own, since by then outages go unnoticed.
+- **A node that was away catches up,** also from an empty disk.
+
+An alert that no server takes is tried again for an hour, and then given up.
+
+## Security
+
+The nodes talk over HTTP. Every message is signed with the secret (HMAC-SHA256 over the sender, the
+receiver and the body), so nobody without it can take part. The messages aren't encrypted: they hold what the
+status page shows and the names of your targets. Over the internet, put them in a VPN such as WireGuard,
+or behind a proxy with TLS and give its `https://` address as `url`.
+
+The names of the nodes are public, on the status page. Their addresses aren't.
+
+## Running it
+
+- **A new config:** change it on one node after another (SIGHUP or a restart). The leader's config decides
+  about thresholds, maintenance and alerts. While the files differ, the page says that the targets do; a target
+  that only the leader lacks isn't judged until it has it. The history of a target is dropped when no node
+  has it any more.
+- **A new version:** update one node after another. If a version ever changes the log's format, its notes
+  say so; an older node stops rather than misread it.
+- **More or fewer nodes:** stop all, change `nodes` in every file, and start them. A new node starts empty
+  and catches up. Never replace a majority with empty nodes at once: they'd have lost the history.
+- **A node lost its disk:** start it with an empty `data_dir`. It gets the history from the leader and doesn't
+  vote until it has it. With two nodes, or while another one is away too, it has to wait: the missing one may
+  have what it forgot.
+- **`the cluster's log: ... damaged`:** something changed the file. Move `data_dir` away and start the node
+  empty, as above.
+- **Clocks:** the nodes use the median of their clocks, so one wrong clock changes nothing. The page tells about
+  one that is off by 5 seconds or more.
+
+`/metrics` has `pulsewatch_cluster_majority`, `pulsewatch_cluster_leader`,
+`pulsewatch_cluster_node_up{node}`, `pulsewatch_cluster_alerts_waiting` and
+`pulsewatch_cluster_clock_offset_seconds{node}`. The counts of checks begin at zero with each start, and are the
+cluster's verdicts, one per interval, not the node's own checks.
+
+## How it works
+
+`internal/raft` is the [Raft](https://raft.github.io/raft.pdf) algorithm: a log that is the same on all nodes as
+long as a majority of them is there. It is written as a pure state machine. Ticks, messages and proposals go in;
+what to save, send and apply comes out. It has no goroutines, clocks, files or sockets, so
+[sim_test.go](../internal/raft/sim_test.go) can run thousands of clusters, each with its own weather of lost, late,
+repeated and reordered messages, splits, crashes between two writes and wiped disks, and check after every step
+that no two nodes ever disagree. A failure is a seed that fails again:
+
+```bash
+RAFT_SEEDS=20000 go test ./internal/raft -run EveryFault     # more clusters
+RAFT_SEED=27 go test ./internal/raft -run EveryFault         # that one again
+```
+
+The log doesn't hold what each node saw but the verdicts, about one per target and interval, each with all
+that decides what follows from it: the thresholds, the maintenance, the time. Applying one is what a single
+Pulsewatch does with a check, so all nodes come to the same history and incidents. Now and then the log is
+replaced with a snapshot of the history.
+
+The log is synced to the disk before a node confirms anything. A line that a crash cut short is dropped (nobody
+was told about it); damage anywhere else stops the node, since voting with a log that lost confirmed entries
+could change what was agreed on.
+
+`PULSEWATCH_CHAOS=1 go test ./cmd/pulsewatch -run Chaos -v` starts three real processes and kills the leader in
+an outage, takes its disk away, cuts a node off and removes the majority. CI does it for every change.

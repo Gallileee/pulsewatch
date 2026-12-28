@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Several Pulsewatches as one:** with a `cluster:` block, three or more of them in different places check
+  the same targets and keep one history. A target is down only if a majority saw it down; if fewer did, it is
+  degraded ("down from 1 of 3 locations"), without an alert. When a node dies the others go on, send what it
+  couldn't, and tell about it; one that comes back catches up, also with an empty disk. A node without a
+  majority says so on its page, in `/healthz` and with an alert of its own. The page and the JSON show what
+  each node saw, and `/metrics` the state of the cluster. Without the block nothing changes. See
+  [docs/cluster.md](docs/cluster.md).
 - **Conditions in `expect_json`:** a value can be a limit (`queue.waiting: {at_most: 500}`, also
   `at_least`), one of a list (`mode: {one_of: [normal, read-only]}`) or a recent time
   (`last_backup: {newer_than: 26h}`), so a nightly job that stopped running turns its target red.
