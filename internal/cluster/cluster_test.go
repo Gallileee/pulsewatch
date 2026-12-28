@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +64,22 @@ var quick = timing{
 	settle: 300 * time.Millisecond, lost: 700 * time.Millisecond, retry: 50 * time.Millisecond, giveUp: 30 * time.Second, stop: 2 * time.Second,
 }
 
+var lastPort atomic.Int32
+
+// freeAddress is one that nobody else gets while a node is stopped: the system gives out higher ports.
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	for range 1000 {
+		address := fmt.Sprintf("127.0.0.1:%d", 22000+lastPort.Add(1))
+		if l, err := net.Listen("tcp", address); err == nil {
+			l.Close()
+			return address
+		}
+	}
+	t.Fatal("no free port")
+	return ""
+}
+
 func newWorld(t *testing.T, size int, targets ...string) *world {
 	t.Helper()
 	w := &world{t: t, status: map[string]check.Status{}, cut: map[string]bool{}, compact: compactAfter}
@@ -71,10 +88,7 @@ func newWorld(t *testing.T, size int, targets ...string) *world {
 	}
 	var nodes []config.Node
 	for i := range size {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		must(t, err)
-		nodes = append(nodes, config.Node{Name: string(rune('a' + i)), URL: "http://" + l.Addr().String()})
-		l.Close()
+		nodes = append(nodes, config.Node{Name: string(rune('a' + i)), URL: "http://" + freeAddress(t)})
 	}
 	for _, n := range nodes {
 		w.nodes = append(w.nodes, &member{w: w, cfg: config.Cluster{
