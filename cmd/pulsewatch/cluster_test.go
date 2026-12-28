@@ -15,6 +15,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Gallileee/pulsewatch/internal/check"
+	"github.com/Gallileee/pulsewatch/internal/incident"
+	"github.com/Gallileee/pulsewatch/internal/store"
 )
 
 // Three real Pulsewatch processes, killed, cut off and robbed of their disks. It takes a minute and a
@@ -48,6 +52,7 @@ type clusterPage struct {
 	Targets []struct {
 		Status    string
 		Locations []struct{ Node, Status string }
+		Days      []struct{ Checks int }
 	}
 	Incidents []struct {
 		ID, Target_name string
@@ -266,17 +271,24 @@ func (c *chaos) others(not *process) []*process {
 	return out
 }
 
-func startChaos(t *testing.T) *chaos {
+func startChaos(t *testing.T, prepare ...func(*chaos)) *chaos {
 	if os.Getenv("PULSEWATCH_CHAOS") == "" {
 		t.Skip("set PULSEWATCH_CHAOS=1 to run it")
 	}
 	t.Parallel()
 	c := newChaos(t)
+	for _, p := range prepare {
+		p(c)
+	}
 	for _, p := range c.nodes {
 		p.run()
 	}
-	c.wait(30*time.Second, "all three pages show the target up from three places", func() bool {
-		return c.nodes[0].sees("up", 3) && c.nodes[1].sees("up", 3) && c.nodes[2].sees("up", 3)
+	c.wait(30*time.Second, "all three pages show the target from three places", func() bool {
+		is := "up"
+		if c.down["all"] {
+			is = "down"
+		}
+		return c.nodes[0].sees(is, 3) && c.nodes[1].sees(is, 3) && c.nodes[2].sees(is, 3)
 	})
 	return c
 }
@@ -352,4 +364,61 @@ func TestChaosANodeIsCutOffAndThenTheMajorityIsGone(t *testing.T) {
 	}
 	others[0].run()
 	c.wait(40*time.Second, "two are a majority again, and now they tell", func() bool { return c.count("down Web") == 1 })
+}
+
+// A single Pulsewatch with 90 days of history becomes a cluster in the middle of an outage.
+func TestChaosASinglePulsewatchBecomesACluster(t *testing.T) {
+	c := startChaos(t, func(c *chaos) {
+		c.down["all"] = true
+		st, now := store.New(), time.Now()
+		for at := now.Add(-90 * 24 * time.Hour); at.Before(now.Add(-time.Hour)); at = at.Add(10 * time.Minute) {
+			st.Record(check.Result{TargetID: "web", At: at, Status: check.Up, Latency: 30 * time.Millisecond, Message: "HTTP 200"})
+		}
+		inc := incident.Incident{ID: "web-1", TargetID: "web", TargetName: "Web", Started: now.Add(-time.Hour), Cause: "HTTP 500", LastMessage: "HTTP 500", Checks: 60}
+		st.SaveIncident(inc)
+		st.SetTracker("web", incident.State{Failures: 60, FirstFailure: &check.Result{TargetID: "web", At: inc.Started, Status: check.Down, Message: "HTTP 500"}, Current: &inc})
+		for i, p := range c.nodes {
+			file := filepath.Join(p.dir, "history.json")
+			if i == 1 { // the others have the same line in the config, but no file
+				if err := st.Save(file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			text, err := os.ReadFile(p.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p.config, []byte(fmt.Sprintf("data_file: %q\n%s", filepath.ToSlash(file), text)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	old := func(p *process) bool {
+		page := p.page()
+		if len(page.Incidents) != 1 || page.Incidents[0].ID != "web-1" || len(page.Targets) != 1 {
+			return false
+		}
+		days := 0
+		for _, d := range page.Targets[0].Days {
+			if d.Checks > 0 {
+				days++
+			}
+		}
+		return days >= 89
+	}
+	c.wait(30*time.Second, "every page has the 90 days and the outage from before", func() bool {
+		return old(c.nodes[0]) && old(c.nodes[1]) && old(c.nodes[2]) && c.nodes[2].sees("down", 3)
+	})
+	c.set(c.down, "all", false)
+	c.wait(30*time.Second, "one alert says that it is over", func() bool { return c.count("recovered Web") == 1 })
+	for _, p := range c.nodes {
+		p.kill()
+	}
+	for _, p := range c.nodes {
+		p.run()
+	}
+	c.wait(30*time.Second, "after a restart of all it is still so", func() bool { return old(c.nodes[0]) && c.nodes[0].sees("up", 3) })
+	if n := c.count("down Web"); n != 0 {
+		t.Errorf("a new alert about the old outage: %q", c.alerts)
+	}
 }

@@ -149,7 +149,9 @@ func run() error {
 			return err
 		}
 	}
-	if cfg.DataFile != "" {
+	if cl != nil {
+		cl.TakeOver(cfg.DataFile)
+	} else if cfg.DataFile != "" {
 		loaded, err := store.Load(cfg.DataFile)
 		switch {
 		case err == nil:
@@ -231,6 +233,9 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 	defer cancel()
 	// A reload keeps the address and the data file, but replaces r.cfg: read them once, here.
 	address, dataFile, log := r.cfg.Listen, r.cfg.DataFile, r.log
+	if r.cluster != nil {
+		dataFile = "" // the cluster keeps the history; this one is only read
+	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("web server: %w", err)

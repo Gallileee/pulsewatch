@@ -128,7 +128,7 @@ func (r *runner) reload(ctx context.Context, next *config.Config) error {
 		r.log.Warn("listen changed: restart Pulsewatch to use it", "listen", r.cfg.Listen, "in_config", next.Listen)
 		next.Listen = r.cfg.Listen
 	}
-	if next.DataFile != r.cfg.DataFile {
+	if next.DataFile != r.cfg.DataFile && r.cluster == nil {
 		r.log.Warn("data_file changed: restart Pulsewatch to use it", "data_file", r.cfg.DataFile, "in_config", next.DataFile)
 		next.DataFile = r.cfg.DataFile
 	}

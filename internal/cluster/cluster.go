@@ -43,9 +43,10 @@ type record struct {
 	V       int              `json:"v"`
 	Verdict *monitor.Verdict `json:"verdict,omitempty"`
 	// Seen is what each node saw, along with Verdict.
-	Seen []Seen `json:"seen,omitempty"`
-	Sent *sent  `json:"sent,omitempty"`
-	Keep *keep  `json:"keep,omitempty"`
+	Seen    []Seen `json:"seen,omitempty"`
+	Sent    *sent  `json:"sent,omitempty"`
+	History *part  `json:"history,omitempty"`
+	Keep    *keep  `json:"keep,omitempty"`
 }
 
 // Seen is a target from one node.
@@ -81,6 +82,7 @@ type snapshot struct {
 	Store  json.RawMessage    `json:"store"`
 	Seen   map[string]*[]Seen `json:"seen"`
 	Outbox []waiting          `json:"outbox"`
+	Taken  takenOver          `json:"taken"`
 }
 
 // envelope is what goes over the network.
@@ -90,6 +92,8 @@ type envelope struct {
 	Presence *presence       `json:"presence,omitempty"`
 	// Sent is from a node that sent an alert as the leader and isn't it any more.
 	Sent []sent `json:"sent,omitempty"`
+	// History is a piece of a history to take over, for the leader to put into the log.
+	History *part `json:"history,omitempty"`
 }
 
 // presence is what a node says about itself.
@@ -98,6 +102,8 @@ type presence struct {
 	Version string    `json:"version"`
 	// Targets are the intervals of its targets, by ID.
 	Targets map[string]time.Duration `json:"targets"`
+	// History: it has one from before the cluster to hand over.
+	History bool `json:"history,omitempty"`
 }
 
 // timing is how long things take; tests are in more of a hurry.
@@ -110,12 +116,13 @@ type timing struct {
 	lost     time.Duration // without a majority for so long, a node raises the alarm by itself
 	retry    time.Duration // before an alert that wasn't sent is tried again, longer each time
 	giveUp   time.Duration // on an alert that nobody takes
+	history  time.Duration // without a piece of a history that is on its way, the cluster begins without it
 	stop     time.Duration // for an alert that is being sent when the node stops
 }
 
 var usual = timing{
 	tick: 100 * time.Millisecond, presence: 2 * time.Second, silent: 15 * time.Second, nodes: 30 * time.Second,
-	settle: 20 * time.Second, lost: 3 * time.Minute, retry: time.Minute, giveUp: time.Hour, stop: 10 * time.Second,
+	settle: 20 * time.Second, lost: 3 * time.Minute, retry: time.Minute, giveUp: time.Hour, stop: 10 * time.Second, history: 30 * time.Second,
 }
 
 // compactAfter is how many entries the log may have before it is made a snapshot.
@@ -150,6 +157,13 @@ type Cluster struct {
 	ticked    time.Time
 	knownLead string
 	sending   map[string]*delivery // by alert and notifier
+	taken     takenOver
+	progress  time.Time // the last piece of a history, or since when this node waits for one
+	begun     bool      // the history isn't empty any more, or not waited for
+	handing   *handing  // what this node has to hand over
+
+	oldFile string
+	piece   int
 
 	mu        sync.Mutex // guards the rest
 	monitor   *monitor.Monitor
@@ -164,6 +178,7 @@ type Cluster struct {
 	lead      string
 	leadSince time.Time // or since when there is none
 	joining   bool      // it has no history yet, or lost it
+	pieces    int       // of a history on its way that are there
 	cutOff    bool      // no leader for so long that the pages should say it
 	alarm     *notify.Alert
 }
@@ -216,7 +231,7 @@ func open(cfg config.Cluster, st *store.Store, version string, log *slog.Logger)
 		return nil, fmt.Errorf("the cluster's log: %w", err)
 	}
 	c := &Cluster{
-		cfg: cfg, version: version, log: log, store: st, disk: d, timing: usual, boot: rand.Text(), compact: compactAfter,
+		cfg: cfg, version: version, log: log, store: st, disk: d, timing: usual, boot: rand.Text(), compact: compactAfter, piece: partSize,
 		in: make(chan incoming, 256), tried: make(chan attempt, 16), peers: map[string]*peer{}, sending: map[string]*delivery{},
 		latest: map[string]observation{}, present: map[string]heard{}, seen: map[string]*[]Seen{}, leadSince: time.Now(),
 		replayed: s.snap.Index + uint64(len(s.entries)), applied: s.snap.Index,
@@ -323,6 +338,13 @@ func (c *Cluster) Run(stop context.Context) error {
 	}
 	defer c.disk.close()
 
+	// What was committed before the stop, first: it may say that a history was taken over.
+	if err := c.work(); err != nil {
+		return err
+	}
+	if err := c.readOld(); err != nil {
+		return err
+	}
 	tick := time.NewTicker(c.timing.tick)
 	defer tick.Stop()
 	var spoke time.Time
@@ -401,16 +423,19 @@ func (c *Cluster) handle(m incoming) {
 		c.mu.Unlock()
 	}
 	switch {
-	case len(m.Seen)+len(m.Sent) == 0:
+	case len(m.Seen)+len(m.Sent) == 0 && m.History == nil:
 	case c.node.Role() == raft.Leader:
 		for _, s := range m.Sent {
 			c.propose(record{Sent: &s})
+		}
+		if m.History != nil && c.taken.wants(*m.History) {
+			c.propose(record{History: m.History})
 		}
 		for _, o := range m.Seen {
 			c.vote(m.from, o)
 		}
 	case m.from == c.cfg.Node && c.node.Leader() != "":
-		c.send(c.node.Leader(), envelope{Seen: m.Seen, Sent: m.Sent})
+		c.send(c.node.Leader(), envelope{Seen: m.Seen, Sent: m.Sent, History: m.History})
 	}
 }
 
@@ -445,7 +470,7 @@ func (c *Cluster) voters(t config.Target, now time.Time) (interval time.Duration
 
 func (c *Cluster) sayPresent() {
 	c.mu.Lock()
-	p := presence{Now: time.Now(), Version: c.version, Targets: c.intervals()}
+	p := presence{Now: time.Now(), Version: c.version, Targets: c.intervals(), History: c.handing != nil}
 	c.mu.Unlock()
 	for name := range c.peers {
 		c.send(name, envelope{Presence: &p})
@@ -563,6 +588,8 @@ func (c *Cluster) apply(e raft.Entry) error {
 			}
 		}
 		c.mu.Unlock()
+	case r.History != nil:
+		c.takePart(*r.History)
 	case r.Keep != nil:
 		for _, inc := range c.store.Forget(r.Keep.IDs, r.Keep.At) {
 			c.log.Warn("target removed from the config: its open incident is closed",
@@ -594,7 +621,7 @@ func (c *Cluster) state() ([]byte, error) {
 		return nil, err
 	}
 	c.mu.Lock()
-	s := snapshot{V: recordVersion, Store: history, Seen: maps.Clone(c.seen), Outbox: slices.Clone(c.outbox)}
+	s := snapshot{V: recordVersion, Store: history, Seen: maps.Clone(c.seen), Outbox: slices.Clone(c.outbox), Taken: c.taken}
 	c.mu.Unlock()
 	var out bytes.Buffer
 	z, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
@@ -625,7 +652,7 @@ func (c *Cluster) restore(data []byte) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seen, c.outbox = s.Seen, s.Outbox
+	c.seen, c.outbox, c.taken = s.Seen, s.Outbox, s.Taken
 	if c.seen == nil {
 		c.seen = map[string]*[]Seen{}
 	}
@@ -658,6 +685,7 @@ func (c *Cluster) fromTimeToTime(now time.Time, on bool) {
 		return
 	}
 	c.noteLeader(now)
+	c.handOver(now)
 	if !c.node.Leads() {
 		c.leading = time.Time{}
 		if c.node.Role() != raft.Leader {
@@ -669,6 +697,9 @@ func (c *Cluster) fromTimeToTime(now time.Time, on bool) {
 		c.leading, c.judged = now, now
 		c.log.Info("this node leads", "term", c.node.Term())
 		c.shareLatest(now)
+	}
+	if c.waitsForHistory(now) {
+		return
 	}
 	c.closeRounds(now)
 	c.deliver(now)

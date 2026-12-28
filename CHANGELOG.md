@@ -7,7 +7,8 @@
   degraded ("down from 1 of 3 locations"), without an alert. When a node dies the others go on, send what it
   couldn't, and tell about it; one that comes back catches up, also with an empty disk. A node without a
   majority says so on its page, in `/healthz` and with an alert of its own. The page and the JSON show what
-  each node saw, and `/metrics` the state of the cluster. Without the block nothing changes. See
+  each node saw, and `/metrics` the state of the cluster. The history of a single Pulsewatch is taken over: leave
+  its `data_file` in the config of one node. Without the block nothing changes. See
   [docs/cluster.md](docs/cluster.md).
 - **Conditions in `expect_json`:** a value can be a limit (`queue.waiting: {at_most: 500}`, also
   `at_least`), one of a list (`mode: {one_of: [normal, read-only]}`) or a recent time

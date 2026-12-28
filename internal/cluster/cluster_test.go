@@ -57,11 +57,12 @@ type member struct {
 	notifiers []notify.Notifier
 	alerts    []config.Alert
 	metrics   *metrics.Metrics
+	oldFile   string // the history to take over
 }
 
 var quick = timing{
 	tick: 5 * time.Millisecond, presence: 40 * time.Millisecond, silent: 300 * time.Millisecond, nodes: 300 * time.Millisecond,
-	settle: 300 * time.Millisecond, lost: 700 * time.Millisecond, retry: 50 * time.Millisecond, giveUp: 30 * time.Second, stop: 2 * time.Second,
+	settle: 300 * time.Millisecond, lost: 700 * time.Millisecond, retry: 50 * time.Millisecond, giveUp: 30 * time.Second, stop: 2 * time.Second, history: 2 * time.Second,
 }
 
 var lastPort atomic.Int32
@@ -168,7 +169,8 @@ func (m *member) start() {
 		}
 		return err == nil
 	})
-	c.timing, c.compact = m.timing, m.w.compact
+	c.timing, c.compact, c.piece = m.timing, m.w.compact, 100
+	c.TakeOver(m.oldFile)
 	for _, p := range c.peers {
 		p.client.Transport = m
 	}
