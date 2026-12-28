@@ -2,20 +2,23 @@ package check
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/config"
 )
 
-// jsonProblem says what's wrong with a body that should be JSON with the values in want, or "".
-// It names the path (the first one, by name), never a value.
-func jsonProblem(body []byte, want map[string]config.JSONValue) string {
+// jsonProblem says what's wrong at the time now with a body that should be JSON with the values in
+// want, or "". It names the path (the first one, by name), never a value or a limit.
+func jsonProblem(body []byte, want map[string]config.JSONValue, now time.Time) string {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber() // an ID over 2^53 must not be rounded
 	var document any
@@ -30,11 +33,75 @@ func jsonProblem(body []byte, want map[string]config.JSONValue) string {
 		if !ok {
 			return fmt.Sprintf("the JSON has nothing at %q", path)
 		}
-		if !sameValue(got, want[path].Value) {
-			return fmt.Sprintf("the JSON value at %q isn't as expected", path)
+		problem := ""
+		if condition := want[path].Condition; condition != nil {
+			problem = conditionProblem(got, condition, now)
+		} else if !sameValue(got, want[path].Value) {
+			problem = notExpected
+		}
+		if problem != "" {
+			return fmt.Sprintf("the JSON value at %q %s", path, problem)
 		}
 	}
 	return ""
+}
+
+const notExpected = "isn't as expected"
+
+// maxAhead is how far a time in an answer may be ahead of the clock here. Further, the other
+// clock is wrong, and a job that stopped would look recent until this one catches up.
+const maxAhead = 5 * time.Minute
+
+// conditionProblem says which condition a value doesn't fulfil, or "".
+func conditionProblem(got any, c *config.JSONCondition, now time.Time) string {
+	if c.AtLeast != nil || c.AtMost != nil {
+		n, isNumber := got.(json.Number)
+		value, ok := parseDecimal(n.String())
+		if !isNumber || !ok {
+			return "isn't a number"
+		}
+		if low, ok := parseDecimal(fmt.Sprint(c.AtLeast)); c.AtLeast != nil && (!ok || value.compare(low) < 0) {
+			return "is under its limit"
+		}
+		if high, ok := parseDecimal(fmt.Sprint(c.AtMost)); c.AtMost != nil && (!ok || value.compare(high) > 0) {
+			return "is over its limit"
+		}
+	}
+	if len(c.OneOf) > 0 && !slices.ContainsFunc(c.OneOf, func(want any) bool { return sameValue(got, want) }) {
+		return notExpected
+	}
+	if c.NewerThan > 0 {
+		at, ok := parseTime(got)
+		switch {
+		case !ok:
+			return "isn't a time"
+		case at.After(now.Add(maxAhead)):
+			return "is in the future"
+		case at.Before(now.Add(-time.Duration(c.NewerThan))):
+			return "is too old"
+		}
+	}
+	return ""
+}
+
+// parseTime reads an RFC 3339 text (with a zone: nothing is guessed) or a Unix time in seconds
+// or milliseconds.
+func parseTime(value any) (time.Time, bool) {
+	switch value := value.(type) {
+	case string:
+		at, err := time.Parse(time.RFC3339, value)
+		return at, err == nil
+	case json.Number:
+		n, err := value.Float64()
+		if err != nil || math.Abs(n) >= 1e14 { // past the year 5000 even in milliseconds
+			return time.Time{}, false
+		}
+		if math.Abs(n) < 1e11 { // seconds; as milliseconds it would be before 1973
+			n *= 1000
+		}
+		return time.UnixMilli(int64(n)), true
+	}
+	return time.Time{}, false
 }
 
 // lookup follows a path such as checks.0.status.
@@ -92,6 +159,25 @@ type decimal struct {
 	negative bool
 	digits   string
 	exponent int64
+}
+
+// compare is negative if d is less than e, 0 if they are equal and positive if d is more.
+func (d decimal) compare(e decimal) int {
+	if d.sign() != e.sign() {
+		return d.sign() - e.sign()
+	}
+	// Without zeros in front, the higher exponent is the larger number, then the digits decide.
+	return d.sign() * cmp.Or(cmp.Compare(d.exponent, e.exponent), strings.Compare(d.digits, e.digits))
+}
+
+func (d decimal) sign() int {
+	switch {
+	case d.digits == "":
+		return 0
+	case d.negative:
+		return -1
+	}
+	return 1
 }
 
 // parseDecimal reads a JSON or YAML number; ok is false when the exponent is absurd.

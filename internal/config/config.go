@@ -285,7 +285,8 @@ type Target struct {
 	ExpectStatus []int `yaml:"expect_status"`
 	// ExpectBody must appear in the response body.
 	ExpectBody string `yaml:"expect_body"`
-	// ExpectJSON: the answer must be JSON with these values. A key is the path to one, with dots
+	// ExpectJSON: the answer must be JSON with these values, or values that fulfil these
+	// conditions. A key is the path to one, with dots
 	// between names and array indexes: checks.database.ok, items.0.id.
 	ExpectJSON map[string]JSONValue `yaml:"expect_json"`
 	// DegradedAfter: a slower answer or connection counts as degraded (http and tcp).
@@ -359,7 +360,16 @@ func (c *Config) expand() error {
 		for path, value := range t.ExpectJSON {
 			if text, ok := value.Value.(string); ok {
 				replace(&text)
-				t.ExpectJSON[path] = JSONValue{text}
+				t.ExpectJSON[path] = JSONValue{Value: text}
+			}
+			if value.Condition == nil {
+				continue
+			}
+			for j, one := range value.Condition.OneOf {
+				if text, ok := one.(string); ok {
+					replace(&text)
+					value.Condition.OneOf[j] = text
+				}
 			}
 		}
 	}

@@ -1,5 +1,21 @@
 # Progress log
 
+## 2026-12-28: conditions in `expect_json`
+
+Plan: docs/plans/2026-12-28-json-conditions.md.
+
+- `internal/config/condition.go` parses `at_least`, `at_most`, `one_of` and `newer_than`;
+  `conditionProblem` in `internal/check/json.go` applies them. Limits are compared as decimals,
+  like equality, so nothing is rounded above 2^53.
+- The public message didn't change, so there is no new form in `public.go`. The log's `detail`
+  says how a value failed, never the value or the limit.
+- The demo's *Accounts API* has a `last_backup` with `newer_than`.
+
+Next steps:
+1. A heartbeat target: a cron job calls Pulsewatch after each run, and silence is an outage. For
+   jobs that have no health endpoint to ask (needs a secret per target, and doesn't fit `-once`).
+2. A dead man's switch and maintenance in the feed: as in the 2026-12-22 entry.
+
 ## 2026-12-28: work once per change instead of per visitor and per minute
 
 - `internal/web/answers.go` keeps the cards (by the target's store revision and the hour) and the last

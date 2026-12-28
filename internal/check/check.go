@@ -164,7 +164,7 @@ func (h *HTTP) check(ctx context.Context) Result {
 		return r
 	}
 	if len(h.ExpectJSON) > 0 {
-		if problem := jsonProblem(body, h.ExpectJSON); problem != "" {
+		if problem := jsonProblem(body, h.ExpectJSON, r.At); problem != "" {
 			r.Status, r.Message = Down, fmt.Sprintf("HTTP %d, but %s", resp.StatusCode, problem)
 			return r
 		}

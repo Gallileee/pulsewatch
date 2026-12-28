@@ -38,7 +38,7 @@ var (
 
 	requestURL  = regexp.MustCompile(`^[A-Z][a-z]+ "(?:[^"\\]|\\.)*": `) // url.Error
 	missingText = regexp.MustCompile(`^(HTTP \d{3}), but the body doesn't contain "`)
-	// Its path comes from the config, so the log may have it; the values never get in here.
+	// Its path comes from the config, so the log may have it; the values and limits never get in here.
 	jsonValue    = regexp.MustCompile(`^(HTTP \d{3}), but the JSON (?:value at|has nothing at) "`)
 	failedLookup = regexp.MustCompile(`^(?:dial: )?lookup \S+( on \S+)?: `)
 	noSuchHost   = regexp.MustCompile(`^[^\s/?@":]+: no such host$`)

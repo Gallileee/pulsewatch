@@ -4,6 +4,7 @@
 package demo
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -46,7 +47,8 @@ func Handler(now func() time.Time) http.Handler {
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status": "ok", "checks": {"database": {"ok": true}}}` + "\n"))
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"status": "ok", "checks": {"database": {"ok": true}}, "last_backup": %q}`+"\n",
+			now().Add(-3*time.Hour).UTC().Format(time.RFC3339))))
 	})
 	return mux
 }

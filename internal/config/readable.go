@@ -13,36 +13,55 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// JSONValue is a value expected in a JSON answer: a string, bool, int, int64, uint64, json.Number
-// (a fraction or a larger integer, as written) or nil (null).
-type JSONValue struct{ Value any }
+// JSONValue is what's expected of a value in a JSON answer: to equal Value (a string, bool, int,
+// int64, uint64, json.Number (a fraction or a larger integer, as written) or nil for null), or
+// to fulfil Condition if that is set.
+type JSONValue struct {
+	Value     any
+	Condition *JSONCondition
+}
 
-// UnmarshalYAML reads a scalar. YAML's null never gets here: it leaves the zero value, nil.
-func (v *JSONValue) UnmarshalYAML(node *yaml.Node) error {
-	// The message leaves the value out: it may hold a secret.
-	problem := fmt.Errorf("line %d: an expect_json value must be text, a number, true, false or null", node.Line)
+var errNotScalar = errors.New("an expect_json value must be text, a number, true, false or null")
+
+// UnmarshalYAML reads a scalar or a mapping of conditions. YAML's null never gets here: it leaves
+// the zero value, nil.
+func (v *JSONValue) UnmarshalYAML(node *yaml.Node) (err error) {
+	if node.Kind == yaml.MappingNode {
+		v.Condition, err = parseCondition(node)
+		return err
+	}
+	value, ok := scalar(node)
+	if !ok {
+		// The message leaves the value out: it may hold a secret.
+		return fmt.Errorf("line %d: %w", node.Line, errNotScalar)
+	}
+	v.Value = value
+	return nil
+}
+
+// scalar is a node's value as in JSONValue.Value; ok is false if it's none of those.
+func scalar(node *yaml.Node) (value any, ok bool) {
 	if node.Kind != yaml.ScalarNode {
-		return problem
+		return nil, false
 	}
 	switch node.ShortTag() {
+	case "!!null":
+		return nil, true
 	case "!!bool", "!!int", "!!float":
-		if err := node.Decode(&v.Value); err != nil {
-			return problem
+		if err := node.Decode(&value); err != nil {
+			return nil, false
 		}
-		if f, ok := v.Value.(float64); ok {
+		if f, isFloat := value.(float64); isFloat {
 			if math.IsInf(f, 0) || math.IsNaN(f) {
-				return problem
+				return nil, false
 			}
-			v.Value = json.Number(strings.TrimPrefix(strings.ReplaceAll(node.Value, "_", ""), "+"))
+			value = json.Number(strings.TrimPrefix(strings.ReplaceAll(node.Value, "_", ""), "+"))
 		}
-	default: // also a date, which JSON has as text
-		// YAML reads a number too large for a float as text: 1e999.
-		if node.Style == 0 && number.MatchString(node.Value) {
-			return problem
-		}
-		v.Value = node.Value
+		return value, true
 	}
-	return nil
+	// Text, also a date, which JSON has as text. YAML reads a number too large for a float as
+	// text too: 1e999.
+	return node.Value, node.Style != 0 || !number.MatchString(node.Value)
 }
 
 var number = regexp.MustCompile(`^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$`)
@@ -116,7 +135,7 @@ func readable(err error) error {
 
 // nearestKey is the key of a config section at most two typos away from key, or "".
 func nearestKey(key, section string) string {
-	best, distance := "", 3
+	var names []string
 	for _, v := range []any{Config{}, Target{}, Alert{}, Maintenance{}, Incident{}} {
 		t := reflect.TypeOf(v)
 		if t.Name() != section {
@@ -124,12 +143,20 @@ func nearestKey(key, section string) string {
 		}
 		for i := range t.NumField() {
 			name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
-			if name == "" || name == "-" {
-				continue
+			if name != "" && name != "-" {
+				names = append(names, name)
 			}
-			if d := typos(strings.ToLower(key), name); d < distance && d < len(name)-1 {
-				best, distance = name, d
-			}
+		}
+	}
+	return nearest(key, names)
+}
+
+// nearest is the name at most two typos away from key, or "".
+func nearest(key string, names []string) string {
+	best, distance := "", 3
+	for _, name := range names {
+		if d := typos(strings.ToLower(key), name); d < distance && d < len(name)-1 {
+			best, distance = name, d
 		}
 	}
 	return best
