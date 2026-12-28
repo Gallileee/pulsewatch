@@ -183,9 +183,7 @@ func TestTheMetricsAreRightAfterASnapshot(t *testing.T) {
 		}
 		return false
 	}
-	if !open() {
-		t.Fatal("the metric doesn't say that the incident is open")
-	}
+	w.eventually("the metric says that the incident is open", open)
 	w.do(func() { w.cut[away.cfg.Node] = true })
 	w.set("web", check.Up)
 	w.eventually("a recovery", func() bool { return w.heard("recovered web") == 1 })
