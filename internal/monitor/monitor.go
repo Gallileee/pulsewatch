@@ -22,7 +22,25 @@ import (
 type Target struct {
 	Config  config.Target
 	Checker check.Checker
-	tracker *incident.Tracker
+}
+
+// Verdict is a check's result and all that decides what follows from it. In a cluster it goes through
+// the replicated log, so every node does the same with it, whatever its own config and clock say.
+type Verdict struct {
+	Result check.Result `json:"result"`
+	Name   string       `json:"name"`
+	// Open and Resolve are how many checks in a row open an incident and resolve it.
+	Open    int `json:"open"`
+	Resolve int `json:"resolve"`
+	// Maintenance is the title of the window the target is in; Planned says that it is in one.
+	Planned     bool   `json:"planned,omitempty"`
+	Maintenance string `json:"maintenance,omitempty"`
+	// Windows are those going on now that are to be announced.
+	Now     time.Time       `json:"now"`
+	Windows []notify.Window `json:"windows,omitempty"`
+	// Replayed: it happened a while ago and is only being caught up with. The history gets it; the log,
+	// the counters and the open pages don't.
+	Replayed bool `json:"-"`
 }
 
 // Alerter sends alerts (notify.Dispatcher is one).
@@ -42,8 +60,15 @@ type Monitor struct {
 	PublicURL string
 	// Maintenance is the planned downtime: failures during it open no incident.
 	Maintenance []config.Maintenance
-	concurrent  chan struct{}
-	once        bool // RunOnce: no details in the log
+	// Share, if set, gets the results instead of the store: a cluster decides what they mean, and
+	// calls Accept with its verdict.
+	Share func(t config.Target, r check.Result)
+	// Align, if set, is the clock by whose whole intervals the checks start, so that nodes that
+	// share it check a target at the same time.
+	Align      func() time.Time
+	incidents  config.Incident
+	concurrent chan struct{}
+	once       bool // RunOnce: no details in the log
 	// announcing lets one check at a time compare the windows with what was announced.
 	announcing sync.Mutex
 }
@@ -52,21 +77,34 @@ type Monitor struct {
 func New(cfg *config.Config, checkers []check.Checker, st *store.Store, m *metrics.Metrics, alerter Alerter, clk clock.Clock, log *slog.Logger) *Monitor {
 	mon := &Monitor{
 		Store: st, Metrics: m, Broker: NewBroker(), Alerter: alerter, Clock: clk, Log: log,
-		PublicURL: cfg.PublicURL, Maintenance: cfg.Maintenance, concurrent: make(chan struct{}, cfg.MaxConcurrent),
+		PublicURL: cfg.PublicURL, Maintenance: cfg.Maintenance, incidents: cfg.Incidents, concurrent: make(chan struct{}, cfg.MaxConcurrent),
 	}
 	for i, t := range cfg.Targets {
-		tracker := incident.NewTracker(t.ID, t.Name, cfg.Incidents.FailuresToOpen, cfg.Incidents.SuccessesToResolve)
-		if state, ok := st.Tracker(t.ID); ok {
-			tracker.Restore(state) // carry on: the failure streak, the open incident
-		} else if open, ok := st.OpenIncident(t.ID); ok {
-			tracker.Resume(open) // it was down when we stopped: a recovery should close it
-		}
-		if tracker.Current() != nil {
+		if mon.tracker(t.ID, t.Name, cfg.Incidents.FailuresToOpen, cfg.Incidents.SuccessesToResolve).Current() != nil {
 			m.SetIncident(t.ID, true)
 		}
-		mon.Targets = append(mon.Targets, &Target{Config: t, Checker: checkers[i], tracker: tracker})
+		mon.Targets = append(mon.Targets, &Target{Config: t, Checker: checkers[i]})
 	}
 	return mon
+}
+
+// Refresh sets what the metrics say about incidents from the store, after it was replaced.
+func (m *Monitor) Refresh() {
+	for _, t := range m.Targets {
+		_, open := m.Store.OpenIncident(t.Config.ID)
+		m.Metrics.SetIncident(t.Config.ID, open)
+	}
+}
+
+// tracker carries on where the store says: the failure streak, the open incident.
+func (m *Monitor) tracker(id, name string, open, resolve int) *incident.Tracker {
+	tracker := incident.NewTracker(id, name, open, resolve)
+	if state, ok := m.Store.Tracker(id); ok {
+		tracker.Restore(state)
+	} else if open, ok := m.Store.OpenIncident(id); ok {
+		tracker.Resume(open) // it was down when we stopped: a recovery should close it
+	}
+	return tracker
 }
 
 // Run checks every target at its interval until ctx is done. The targets start spread over
@@ -102,6 +140,12 @@ func (m *Monitor) RunOnce(ctx context.Context) {
 }
 
 func (m *Monitor) loop(ctx context.Context, t *Target, offset time.Duration) {
+	interval := time.Duration(t.Config.Interval)
+	pause := func() time.Duration { return interval }
+	if m.Align != nil {
+		pause = func() time.Duration { return untilNext(m.Align(), interval, offset) }
+		offset = pause()
+	}
 	if offset > 0 {
 		select {
 		case <-ctx.Done():
@@ -114,9 +158,19 @@ func (m *Monitor) loop(ctx context.Context, t *Target, offset time.Duration) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-m.Clock.After(time.Duration(t.Config.Interval)):
+		case <-m.Clock.After(pause()):
 		}
 	}
+}
+
+// untilNext is how long it is from now to the next whole interval plus offset. One that is just about
+// to come is skipped: a timer that went off a little early would check twice.
+func untilNext(now time.Time, interval, offset time.Duration) time.Duration {
+	since := time.Duration(now.Add(-offset).UnixNano() % int64(interval))
+	if left := interval - since; left > interval/10 {
+		return left
+	}
+	return 2*interval - since
 }
 
 // CheckOnce checks one target now (waiting for a free slot) and passes the result on.
@@ -131,17 +185,43 @@ func (m *Monitor) CheckOnce(ctx context.Context, t *Target) {
 	if ctx.Err() != nil {
 		return // stopped while checking: the result says nothing about the target
 	}
-	m.announce()
 	r.TargetID = t.Config.ID
-	window, planned := config.InMaintenance(m.Maintenance, t.Config.ID, r.At)
+	if m.Share != nil {
+		m.Share(t.Config, r)
+		return
+	}
+	m.Accept(m.Judge(t.Config, r, m.Clock.Now()))
+}
+
+// Judge adds to a result what this node's config says about it. now is after the check.
+func (m *Monitor) Judge(t config.Target, r check.Result, now time.Time) Verdict {
+	window, planned := config.InMaintenance(m.Maintenance, t.ID, r.At)
 	if planned && r.Status == check.Down {
 		r.Status = check.Maintenance
 	}
+	v := Verdict{Result: r, Name: t.Name, Open: m.incidents.FailuresToOpen, Resolve: m.incidents.SuccessesToResolve,
+		Planned: planned, Maintenance: window.Title, Now: now}
+	for _, w := range m.Maintenance {
+		if one, ok := w.At(v.Now); ok && w.Notify {
+			v.Windows = append(v.Windows, notify.Window{Title: one.Title, Start: one.Start.Time, End: one.End.Time, Targets: one.Targets, Note: one.Note})
+		}
+	}
+	return v
+}
+
+// Accept records a verdict and does what follows from it: incidents, alerts, metrics, live updates.
+// It depends only on the verdict and the store.
+func (m *Monitor) Accept(v Verdict) {
+	m.announce(v.Now, v.Windows)
+	r, id := v.Result, v.Result.TargetID
 	m.Store.Record(r)
-	m.Metrics.Observe(r)
-	m.Metrics.SetMaintenance(t.Config.ID, planned)
-	if r.Status != check.Up && m.Log != nil {
-		line := []any{"target", t.Config.ID, "status", r.Status, "message", r.Message}
+	if !v.Replayed {
+		m.Metrics.Observe(r)
+		m.Metrics.SetMaintenance(id, v.Planned)
+		defer m.Broker.Publish(Event{TargetID: id, Status: r.Status, At: r.At})
+	}
+	if r.Status != check.Up && m.Log != nil && !v.Replayed {
+		line := []any{"target", id, "status", r.Status, "message", r.Message}
 		if r.Detail != "" && !m.once {
 			line = append(line, "detail", r.Detail)
 		}
@@ -150,43 +230,35 @@ func (m *Monitor) CheckOnce(ctx context.Context, t *Target) {
 	if r.Status == check.Maintenance {
 		// Planned: the incident tracker doesn't see it, so a failure streak neither grows nor
 		// ends, and an incident open from before the window stays open.
-		if m.Log != nil {
-			m.Log.Info("failure during maintenance, no incident", "target", t.Config.ID, "maintenance", window.Title)
+		if m.Log != nil && !v.Replayed {
+			m.Log.Info("failure during maintenance, no incident", "target", id, "maintenance", v.Maintenance)
 		}
-		m.Broker.Publish(Event{TargetID: t.Config.ID, Status: r.Status, At: r.At})
 		return
 	}
-	change := t.tracker.Observe(r)
-	m.Store.SetTracker(t.Config.ID, t.tracker.State())
+	tracker := m.tracker(id, v.Name, v.Open, v.Resolve)
+	change := tracker.Observe(r)
+	m.Store.SetTracker(id, tracker.State())
 	switch {
 	case change.Opened != nil:
 		m.Store.SaveIncident(*change.Opened)
-		m.Metrics.SetIncident(t.Config.ID, true)
+		m.Metrics.SetIncident(id, true)
 		m.alert(notify.KindDown, *change.Opened)
 	case change.Resolved != nil:
 		m.Store.SaveIncident(*change.Resolved)
-		m.Metrics.SetIncident(t.Config.ID, false)
+		m.Metrics.SetIncident(id, false)
 		m.alert(notify.KindRecovered, *change.Resolved)
 	case change.Updated != nil:
 		m.Store.SaveIncident(*change.Updated)
 	}
-	m.Broker.Publish(Event{TargetID: t.Config.ID, Status: r.Status, At: r.At})
 }
 
 // announce sends an alert when a time of a window with notify has started or ended since the
 // last check, so each is announced once: what was announced is kept in the store (and its
-// file, for -once runs). It reads the clock now, not the check's start, so checks finishing out
+// file, for -once runs). now is the time after the check, not its start, so checks finishing out
 // of order can't see a window end and start again.
-func (m *Monitor) announce() {
+func (m *Monitor) announce(now time.Time, active []notify.Window) {
 	m.announcing.Lock()
 	defer m.announcing.Unlock()
-	now := m.Clock.Now()
-	var active []notify.Window
-	for _, w := range m.Maintenance {
-		if one, ok := w.At(now); ok && w.Notify {
-			active = append(active, notify.Window{Title: one.Title, Start: one.Start.Time, End: one.End.Time, Targets: one.Targets, Note: one.Note})
-		}
-	}
 	announced := m.Store.Announced()
 	same := func(a notify.Window) func(notify.Window) bool {
 		return func(b notify.Window) bool { return a.Title == b.Title && a.Start.Equal(b.Start) }

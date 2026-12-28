@@ -1,0 +1,16 @@
+# One file for all nodes of a cluster: only PULSEWATCH_NODE differs. See docs/cluster.md.
+title: Example services
+listen: ":8080"
+targets:
+  - name: Example
+    url: https://example.com
+    interval: 30s
+cluster:
+  node: ${PULSEWATCH_NODE}      # which of the nodes this one is
+  listen: ":8081"               # for the other nodes; not the status page's port
+  secret: ${PULSEWATCH_SECRET}  # the same on all of them: openssl rand -hex 32
+  data_dir: /data/cluster       # each node's own; the history is in it
+  nodes:
+    - {name: prague, url: "http://prague:8081"}
+    - {name: frankfurt, url: "http://frankfurt:8081"}
+    - {name: helsinki, url: "http://helsinki:8081"}

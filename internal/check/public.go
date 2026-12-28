@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// SilentNode is what a cluster says about a node that doesn't answer.
+const SilentNode = "no word from it"
+
 // What a check reports is published: on the status page, in status.json, in the incident feed
 // and in alerts. An error of Go's libraries may name the whole URL (a token in its query, a
 // password), a redirect's address, an internal host, the DNS server or a private CA, and a
@@ -27,7 +30,7 @@ var (
 		`(?:remote|local) error: tls: [a-z ]+`,
 	}, `|`) + `)$`)
 	publicPhrases = map[string]bool{
-		"": true, "EOF": true, "unexpected EOF": true, "stopped after 10 redirects": true, "no certificate": true, "connected": true, "no such host": true,
+		"": true, SilentNode: true, "EOF": true, "unexpected EOF": true, "stopped after 10 redirects": true, "no certificate": true, "connected": true, "no such host": true,
 		"DNS lookup failed": true, "resolves, but to none of the expected addresses": true, "bad request": true, "request failed": true,
 		"http: server gave HTTP response to HTTPS client": true, "tls: first record does not look like a TLS handshake": true,
 		"dial: i/o timeout": true, "read: i/o timeout": true, "write: i/o timeout": true,
@@ -41,6 +44,7 @@ var (
 	// Its path comes from the config, so the log may have it; the values and limits never get in here.
 	jsonValue    = regexp.MustCompile(`^(HTTP \d{3}), but the JSON (?:value at|has nothing at) "`)
 	failedLookup = regexp.MustCompile(`^(?:dial: )?lookup \S+( on \S+)?: `)
+	locations    = regexp.MustCompile(`^down from \d+ of \d+ locations: `) // a cluster's verdict
 	noSuchHost   = regexp.MustCompile(`^[^\s/?@":]+: no such host$`)
 )
 
@@ -64,6 +68,10 @@ func publish(m string) (published string, loggable bool) {
 	if cause, ok := strings.CutPrefix(m, "reading the body: "); ok {
 		published, loggable = publish(cause)
 		return "reading the body: " + published, loggable
+	}
+	if where := locations.FindString(m); where != "" {
+		published, loggable = publish(m[len(where):])
+		return where + published, loggable
 	}
 	if text := missingText.FindStringSubmatch(m); text != nil {
 		return text[1] + ", but the expected text is missing", false

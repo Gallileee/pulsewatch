@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
+	"github.com/Gallileee/pulsewatch/internal/cluster"
 	"github.com/Gallileee/pulsewatch/internal/config"
 	"github.com/Gallileee/pulsewatch/internal/incident"
 	"github.com/Gallileee/pulsewatch/internal/notify"
@@ -21,8 +22,10 @@ const DaysShown = 90
 
 // Page is what the status page shows.
 type Page struct {
-	Title   string       `json:"title"`
-	Overall Overall      `json:"overall"`
+	Title   string  `json:"title"`
+	Overall Overall `json:"overall"`
+	// Cluster is there when several Pulsewatches work as one.
+	Cluster *ClusterView `json:"cluster,omitempty"`
 	Targets []TargetView `json:"targets"`
 	// Maintenance is the planned downtime going on now and announced for later.
 	Maintenance []MaintenanceView `json:"maintenance"`
@@ -60,6 +63,8 @@ type TargetView struct {
 	MaintenanceEnd time.Time `json:"maintenance_end,omitzero"`
 	LastChecked    time.Time `json:"last_checked,omitzero"`
 	LatencyMs      float64   `json:"latency_ms"`
+	// Locations is what each node of a cluster saw in the last check.
+	Locations *[]cluster.Seen `json:"locations,omitempty"`
 	*History
 }
 

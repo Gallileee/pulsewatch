@@ -32,6 +32,27 @@ jobs:
         if: runner.os != 'Linux'
       - run: go build ./cmd/pulsewatch
 
+  # Three real processes: killed, cut off, without their disks. With the race detector.
+  chaos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test ./cmd/pulsewatch -run Chaos -v
+        env:
+          PULSEWATCH_CHAOS: "1"
+          PULSEWATCH_RACE: "1"
+      - run: go test -race ./internal/cluster -run Distant -v
+        env:
+          PULSEWATCH_CHAOS: "1"
+      - run: go test ./internal/raft -run EveryFault -v
+        env:
+          RAFT_SEEDS: "30000"
+
   # The image builds, and the binary in it starts and serves the demo's status page.
   docker:
     runs-on: ubuntu-latest
@@ -66,6 +87,18 @@ jobs:
           curl -fsS http://localhost:8091/api/status | grep -q '"name": "Second"'
           docker logs pw 2>&1 | grep -q 'msg="config reloaded" targets=2 added=\[Second\]'
           docker rm -f pw
+
+  # The example cluster: every node shows the target, and two go on when one is killed.
+  cluster-example:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/cluster
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - run: bash ../../.github/scripts/cluster-smoke.sh
 
   # The Compose stack: Pulsewatch checks the example targets, Prometheus scrapes it, and the
   # provisioned Grafana dashboard gets data for every panel. A screenshot is uploaded. Then the

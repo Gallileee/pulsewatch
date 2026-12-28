@@ -26,6 +26,7 @@ import (
 
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/clock"
+	"github.com/Gallileee/pulsewatch/internal/cluster"
 	"github.com/Gallileee/pulsewatch/internal/config"
 	"github.com/Gallileee/pulsewatch/internal/demo"
 	"github.com/Gallileee/pulsewatch/internal/monitor"
@@ -139,6 +140,15 @@ func run() error {
 	}
 
 	st := store.New()
+	var cl *cluster.Cluster
+	if cfg.Cluster != nil {
+		if *once {
+			return errors.New("-once is for a single Pulsewatch: the nodes of a cluster keep running")
+		}
+		if cl, err = cluster.Open(*cfg.Cluster, st, version, log); err != nil {
+			return err
+		}
+	}
 	if cfg.DataFile != "" {
 		loaded, err := store.Load(cfg.DataFile)
 		switch {
@@ -166,7 +176,7 @@ func run() error {
 			st.Record(r)
 		}
 	}
-	r, err := newRunner(cfg, st, version, clock.Real{}, log)
+	r, err := newRunner(cfg, st, cl, version, clock.Real{}, log)
 	if err != nil {
 		return err
 	}
@@ -201,6 +211,10 @@ func describeConfig(w io.Writer, path string) error {
 	}
 	fmt.Fprintf(w, "%s is valid: %s, %s, %s\n", path, web.Count(len(cfg.Targets), "target"),
 		web.Count(len(cfg.Alerts), "alert"), web.Count(len(cfg.Maintenance), "maintenance window"))
+	if c := cfg.Cluster; c != nil {
+		n := len(c.Nodes)
+		fmt.Fprintf(w, "node %s of a cluster of %d, which works while %d are there and can agree\n", c.Node, n, n/2+1)
+	}
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, t := range cfg.Targets {
 		fmt.Fprintf(table, "  %s\t%s\tevery %s\n", t.Name, t.Type, notify.Duration(time.Duration(t.Interval)))
@@ -221,6 +235,9 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 	if err != nil {
 		return fmt.Errorf("web server: %w", err)
 	}
+	if r.cluster != nil {
+		log.Info("node of a cluster", "node", r.cfg.Cluster.Node, "address", r.cfg.Cluster.Listen, "nodes", len(r.cfg.Cluster.Nodes))
+	}
 	log.Info("status page", "address", "http://"+displayAddr(address), "targets", len(r.cfg.Targets))
 	server := &http.Server{
 		Handler:           r.site.Handler(),
@@ -235,6 +252,12 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 		r.serve(ctx, reloads, load)
 		close(monitorDone)
 	}()
+	clusterErr := make(chan error, 1)
+	clusterCtx, leave := context.WithCancel(context.WithoutCancel(ctx))
+	defer leave()
+	if r.cluster != nil {
+		go func() { clusterErr <- r.cluster.Run(clusterCtx) }()
+	}
 	if dataFile != "" {
 		go saveLoop(ctx, r.store, dataFile, log)
 	}
@@ -246,11 +269,21 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 		cancel()
 		<-monitorDone
 		return fmt.Errorf("web server: %w", err)
+	case err := <-clusterErr: // it can't take part any more; the others go on without it
+		cancel()
+		<-monitorDone
+		return err
 	}
 	shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
 	defer done()
 	_ = server.Shutdown(shutdown) // the event streams end when their requests' contexts do
 	<-monitorDone
+	if r.cluster != nil {
+		leave()
+		if err := <-clusterErr; err != nil {
+			return err
+		}
+	}
 	r.dispatcher.Wait()
 	if dataFile != "" {
 		if err := r.store.Save(dataFile); err != nil {

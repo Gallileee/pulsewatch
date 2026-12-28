@@ -115,7 +115,7 @@ func (s *Server) build(c current) Page {
 		s.kept.era, s.kept.histories, s.kept.cards = c.era, map[string]keptHistory{}, map[string]keptCard{}
 	}
 	hour := c.now.Unix() / 3600
-	return build(c.title, c.targets, c.windows, s.Store, c.now, func(id string) *History {
+	page := build(c.title, c.targets, c.windows, s.Store, c.now, func(id string) *History {
 		h, revision := s.kept.histories[id], s.Store.TargetRevision(id)
 		if h.history == nil || h.revision != revision || h.hour != hour {
 			h = keptHistory{revision, hour, historyOf(s.Store, id, c.now)}
@@ -123,6 +123,10 @@ func (s *Server) build(c current) Page {
 		}
 		return h.history
 	})
+	if s.Cluster != nil {
+		page.addCluster(s.Cluster, c.now)
+	}
+	return page
 }
 
 // addCards sets the page's cards and its version. A card that a page of version since has already

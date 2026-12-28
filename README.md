@@ -3,7 +3,8 @@
 An uptime monitor and status page in Go. It checks websites, JSON health endpoints, TLS
 certificates, DNS names and TCP ports on a schedule, keeps 90 days of history, opens an incident when something stays down, sends an
 alert to Discord, Slack or any webhook, and serves a public status page that updates itself
-live. One binary, one YAML file, Prometheus metrics included.
+live. One binary, one YAML file, Prometheus metrics included. Several of them in different places
+can work [as one](docs/cluster.md), so it doesn't go down with the machine it runs on.
 
 **Live status page: https://gallileee.github.io/pulsewatch/**. It watches my other projects,
 runs on GitHub Actions every 5 minutes and costs nothing ([how](#free-hosting-on-github-actions-and-pages)).
@@ -204,6 +205,11 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     ```
 
     The static site (`-site`) writes the same files under `badge/`.
+
+- **Cluster:** three or more Pulsewatches in different places check the same targets and keep one
+  history. A target is down only if a majority saw it down, so one node's broken network raises no
+  alarm. When a node dies, the others go on and send an alert about it. See
+  [docs/cluster.md](docs/cluster.md).
 
 ## Configuration
 
@@ -464,6 +470,8 @@ next evening, and one for the outage endpoint ended two days before (it's in the
 | `internal/notify` | Webhook, Discord and Slack formats, retries with backoff, sending in the background. |
 | `internal/metrics` | Prometheus text format written by hand: a handful of series need no client library. |
 | `internal/web` | Status page (`html/template`, embedded files) made once per change, JSON, calendar, incident feed, SSE, metrics, security headers. |
+| `internal/raft` | The Raft consensus algorithm as a pure state machine, tested by simulating thousands of failing clusters. |
+| `internal/cluster` | Several Pulsewatches as one: signed messages, a synced log, a majority's verdicts, alerts that survive a node. |
 | `internal/clock` | Real and fake clocks, so tests move time instead of sleeping. |
 | `internal/demo` | The misbehaving demo service. |
 
@@ -504,6 +512,12 @@ Some decisions:
   `/healthz`, which would otherwise be down at the first check. And when the port is taken,
   Pulsewatch exits with an error before it has checked anything, sent an alert or written the
   history file. `-once` has no web server and never listens.
+- **The cluster replicates verdicts, not checks.** The leader makes one verdict of what the nodes
+  saw and puts it into a replicated log with all that decides what follows from it (thresholds,
+  maintenance, time). Applying it is what a single Pulsewatch does with a check, so every node comes
+  to the same history, and there is one code path. The consensus algorithm has no clocks, files or
+  sockets of its own, so a test can run it through every fault at once and repeat a failure from
+  its seed. More in [docs/cluster.md](docs/cluster.md#how-it-works).
 - **Only one dependency,** `gopkg.in/yaml.v3`. Everything else is the standard library.
 
 ## Development
@@ -514,7 +528,8 @@ go vet ./...
 gofmt -l .             # lists files that need formatting
 ```
 
-CI runs those on Linux (with `-race`) and Windows. It also builds the Docker image and runs a
+CI runs those on Linux (with `-race`) and Windows, and a test that kills, cuts off and wipes nodes of a
+cluster of real processes (`PULSEWATCH_CHAOS=1 go test ./cmd/pulsewatch -run Chaos -v`). It also builds the Docker image and runs a
 smoke test of the demo inside it, and starts the Compose stack to check that every query of
 the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard)
 and that Prometheus evaluates the alert rules; then it adds the `alerts` profile and waits
@@ -550,8 +565,7 @@ show is on every rule, every rule links to the status page). The workflow itself
 
 ## Limits
 
-- One instance: there is no clustering, so the monitor can't watch itself. Run a second one
-  somewhere else, or point an outside check at `/healthz`, which fails when checks stop. On GitHub Actions, a failed run
+- A single Pulsewatch can't watch itself. Run a [cluster](docs/cluster.md), or point an outside check at `/healthz`, which fails when checks stop. On GitHub Actions, a failed run
   shows on the Actions tab, and the page's "Updated" time stops moving.
 - Uptime counts whole hours, so "24 hours" may include up to one more hour. Days are in UTC.
 - The history is saved every minute. A Pulsewatch killed (`kill -9`, a power cut) within a minute

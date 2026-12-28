@@ -1,0 +1,30 @@
+# Three nodes on one machine, to try a cluster out. A real one has them in different places, or it
+# dies with the one it is in.
+#   echo "PULSEWATCH_SECRET=$(openssl rand -hex 32)" > .env
+#   docker compose up --build
+#   http://localhost:8081, :8082 and :8083 show the same page
+#   docker compose kill prague      # the other two go on, and say that prague is silent
+x-node: &node
+  build: ../..
+  image: pulsewatch-cluster
+  restart: unless-stopped
+services:
+  prague:
+    <<: *node
+    environment: {PULSEWATCH_NODE: prague, PULSEWATCH_SECRET: "${PULSEWATCH_SECRET:?make one, see the top of this file}"}
+    ports: ["127.0.0.1:8081:8080"]
+    volumes: ["./pulsewatch.yaml:/etc/pulsewatch/pulsewatch.yaml:ro", "prague:/data"]
+  frankfurt:
+    <<: *node
+    environment: {PULSEWATCH_NODE: frankfurt, PULSEWATCH_SECRET: "${PULSEWATCH_SECRET:?make one, see the top of this file}"}
+    ports: ["127.0.0.1:8082:8080"]
+    volumes: ["./pulsewatch.yaml:/etc/pulsewatch/pulsewatch.yaml:ro", "frankfurt:/data"]
+  helsinki:
+    <<: *node
+    environment: {PULSEWATCH_NODE: helsinki, PULSEWATCH_SECRET: "${PULSEWATCH_SECRET:?make one, see the top of this file}"}
+    ports: ["127.0.0.1:8083:8080"]
+    volumes: ["./pulsewatch.yaml:/etc/pulsewatch/pulsewatch.yaml:ro", "helsinki:/data"]
+volumes:
+  prague:
+  frankfurt:
+  helsinki:

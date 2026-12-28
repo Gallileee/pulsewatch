@@ -103,6 +103,8 @@ type Config struct {
 	Targets   []Target `yaml:"targets"`
 	// Maintenance lists planned downtime.
 	Maintenance []Maintenance `yaml:"maintenance"`
+	// Cluster is set when several Pulsewatches in different places work as one.
+	Cluster *Cluster `yaml:"cluster"`
 }
 
 // Maintenance is planned downtime. While it lasts, a failed check of a target it covers opens
@@ -343,6 +345,15 @@ func (c *Config) expand() error {
 	for _, s := range []*string{&c.Title, &c.Listen, &c.DataFile, &c.PublicURL} {
 		replace(s)
 	}
+	if c.Cluster != nil {
+		for _, s := range []*string{&c.Cluster.Node, &c.Cluster.Listen, &c.Cluster.Secret, &c.Cluster.DataDir} {
+			replace(s)
+		}
+		for i := range c.Cluster.Nodes {
+			replace(&c.Cluster.Nodes[i].Name)
+			replace(&c.Cluster.Nodes[i].URL)
+		}
+	}
 	for i := range c.Alerts {
 		a := &c.Alerts[i]
 		for _, s := range []*string{&a.Name, &a.URL, &a.SMTP, &a.Username, &a.Password, &a.From} {
@@ -476,6 +487,14 @@ func (c *Config) validate(items map[string][]*yaml.Node) error {
 			}
 		default:
 			add("%s: format %q isn't webhook, discord, slack or email", where, a.Format)
+		}
+	}
+	if c.Cluster != nil {
+		for _, problem := range c.Cluster.problems() {
+			add("cluster: %s", problem)
+		}
+		if c.DataFile != "" {
+			add("data_file is for a single Pulsewatch: in a cluster the history is in cluster.data_dir")
 		}
 	}
 	if len(c.Targets) == 0 {

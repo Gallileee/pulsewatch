@@ -36,6 +36,15 @@
   <p>Updated <time datetime="{{iso .Generated}}" data-relative>{{clock .Generated}}</time></p>
 </section>
 
+{{with .Cluster}}
+<section class="nodes" aria-label="Checked from">
+  <p><span class="muted">Checked from</span>
+    {{$lead := .Leader}}{{range .Nodes}}<span class="node{{if not .Up}} node-silent{{end}}" title="{{if .Up}}Answers{{else}}No word from it{{end}}{{if eq .Name $lead}}, leads{{end}}">{{.Name}}{{if not .Up}} <span class="muted">silent</span>{{end}}</span>
+    {{end}}</p>
+  {{range .Notes}}<p class="node-note">{{.}}</p>{{end}}
+</section>
+{{end}}
+
 {{if .Maintenance}}
 <section class="maintenance" aria-labelledby="maintenance-title">
   <div class="section-head">
@@ -103,6 +112,8 @@
       {{if not .LastChecked.IsZero}}<span class="muted">· {{ms .LatencyMs}} · checked
         <time datetime="{{iso .LastChecked}}" data-relative>{{clock .LastChecked}}</time></span>{{end}}
     </p>
+    {{with .Locations}}<p class="locations muted">{{range .}}<span class="location location-{{.Status}}">{{.Node}} {{if eq .Status "down"}}down{{else}}{{ms .LatencyMs}}{{end}}</span>
+      {{end}}</p>{{end}}
     {{if .Maintenance}}<p class="planned">Planned maintenance: {{.Maintenance}}, until
       <time datetime="{{iso .MaintenanceEnd}}">{{clock .MaintenanceEnd}}</time>. Failures now open no incident.</p>{{end}}
     <dl class="uptimes">
