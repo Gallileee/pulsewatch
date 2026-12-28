@@ -27,14 +27,17 @@
     loading = true;
     last = Date.now();
     try {
-      const response = await fetch(STATIC ? location.pathname : "partials/live", { cache: "no-store" });
+      // Ask only for the cards that changed since the version shown now.
+      const since = live.querySelector("[data-version]")?.dataset.version ?? "";
+      const url = STATIC ? location.pathname : `partials/live?since=${encodeURIComponent(since)}`;
+      const response = await fetch(url, { cache: "no-store" });
       if (response.ok) {
         const html = await response.text();
         if (STATIC) {
           const fresh = new DOMParser().parseFromString(html, "text/html").getElementById("live");
           if (fresh) live.innerHTML = fresh.innerHTML;
         } else {
-          live.innerHTML = html;
+          show(html);
         }
         relativeTimes();
       }
@@ -42,6 +45,32 @@
       // The stream reconnects by itself; the next event tries again.
     } finally {
       loading = false;
+    }
+  }
+
+  // Swaps in the live part. In place of a card that hasn't changed there may be a mark (data-same):
+  // that card stays as it is, and so does the list, so the browser lays out only what is new.
+  function show(html) {
+    const parsed = document.createElement("template");
+    parsed.innerHTML = html;
+    const fresh = parsed.content;
+    if (!fresh.querySelector("[data-same]")) {
+      live.replaceChildren(fresh);
+      return;
+    }
+    const isCards = (el) => el.classList.contains("targets");
+    const cards = [...live.children].find(isCards);
+    for (const el of [...live.children]) if (el !== cards) el.remove();
+    let before = true;
+    for (const el of [...fresh.children]) {
+      if (isCards(el)) {
+        before = false;
+        for (const card of el.querySelectorAll(".target")) document.getElementById(card.id).replaceWith(card);
+      } else if (before) {
+        cards.before(el);
+      } else {
+        live.append(el);
+      }
     }
   }
 

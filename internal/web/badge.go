@@ -47,7 +47,10 @@ func (s *Server) badge(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	for _, t := range s.build().Targets {
+	s.kept.mu.Lock()
+	page := s.build(s.current())
+	s.kept.mu.Unlock()
+	for _, t := range page.Targets {
 		if t.ID == id {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "max-age=60")

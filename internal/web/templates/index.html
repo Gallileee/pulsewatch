@@ -31,7 +31,7 @@
 </html>
 
 {{define "live"}}
-<section class="banner banner-{{.Overall.Status}}" aria-labelledby="overall">
+<section class="banner banner-{{.Overall.Status}}" aria-labelledby="overall" data-version="{{.Version}}">
   <h2 id="overall">{{.Overall.Text}}</h2>
   <p>Updated <time datetime="{{iso .Generated}}" data-relative>{{clock .Generated}}</time></p>
 </section>
@@ -57,8 +57,43 @@
 {{end}}
 
 <section aria-label="Services" class="targets">
-  {{range .Targets}}
-  <article class="target status-{{.Status}}" id="target-{{.ID}}">
+  {{range .Cards}}{{.}}{{end}}</section>
+
+<section class="incidents" aria-labelledby="incidents-title">
+  <div class="section-head">
+    <h2 id="incidents-title">{{if .PastMaintenance}}Incidents and maintenance{{else}}Incidents{{end}}</h2>
+    <a href="incidents.atom" class="muted">Follow in a feed reader</a>
+  </div>
+  {{if .History}}
+  <ol>
+    {{range .History}}
+    {{with .Incident}}
+    <li class="incident {{if .Open}}incident-open{{end}}">
+      <p><strong>{{.TargetName}}</strong>
+        {{if .Open}}<span class="pill pill-down">Ongoing</span>{{else if .Removed}}<span class="pill pill-closed">Closed</span>{{else}}<span class="pill pill-up">Resolved</span>{{end}}</p>
+      <p>{{.Cause}}</p>
+      <p class="muted">Started <time datetime="{{iso .Started}}">{{clock .Started}}</time>
+        · {{if .Open}}going on for{{else if .Removed}}down for{{else}}lasted{{end}} {{.DurationText}} · {{count .Checks "failed check"}}</p>
+      {{if .Removed}}<p class="muted">Closed when the target was removed from the monitoring, without a recovery.</p>{{end}}
+    </li>
+    {{end}}
+    {{with .Maintenance}}
+    <li class="window window-done">
+      <p><strong>{{.Title}}</strong> <span class="pill pill-maintenance">Maintenance completed</span></p>
+      {{if .Note}}<p>{{.Note}}</p>{{end}}
+      <p class="muted"><time datetime="{{iso .Start}}">{{.When}}</time> ·
+        {{if .Targets}}{{range $i, $name := .Targets}}{{if $i}}, {{end}}{{$name}}{{end}}{{else}}All services{{end}}</p>
+    </li>
+    {{end}}
+    {{end}}
+  </ol>
+  {{else}}
+  <p class="muted">No incidents recorded.</p>
+  {{end}}
+</section>
+{{end}}
+
+{{define "card"}}<article class="target status-{{.Status}}" id="target-{{.ID}}">
     <header class="target-head">
       <h3>{{.Name}} <span class="type">{{.Type}}</span></h3>
       <span class="pill pill-{{.Status}}">{{.StatusText}}</span>
@@ -104,38 +139,3 @@
     {{end}}
   </article>
   {{end}}
-</section>
-
-<section class="incidents" aria-labelledby="incidents-title">
-  <div class="section-head">
-    <h2 id="incidents-title">{{if .PastMaintenance}}Incidents and maintenance{{else}}Incidents{{end}}</h2>
-    <a href="incidents.atom" class="muted">Follow in a feed reader</a>
-  </div>
-  {{if .History}}
-  <ol>
-    {{range .History}}
-    {{with .Incident}}
-    <li class="incident {{if .Open}}incident-open{{end}}">
-      <p><strong>{{.TargetName}}</strong>
-        {{if .Open}}<span class="pill pill-down">Ongoing</span>{{else if .Removed}}<span class="pill pill-closed">Closed</span>{{else}}<span class="pill pill-up">Resolved</span>{{end}}</p>
-      <p>{{.Cause}}</p>
-      <p class="muted">Started <time datetime="{{iso .Started}}">{{clock .Started}}</time>
-        · {{if .Open}}going on for{{else if .Removed}}down for{{else}}lasted{{end}} {{.DurationText}} · {{count .Checks "failed check"}}</p>
-      {{if .Removed}}<p class="muted">Closed when the target was removed from the monitoring, without a recovery.</p>{{end}}
-    </li>
-    {{end}}
-    {{with .Maintenance}}
-    <li class="window window-done">
-      <p><strong>{{.Title}}</strong> <span class="pill pill-maintenance">Maintenance completed</span></p>
-      {{if .Note}}<p>{{.Note}}</p>{{end}}
-      <p class="muted"><time datetime="{{iso .Start}}">{{.When}}</time> ·
-        {{if .Targets}}{{range $i, $name := .Targets}}{{if $i}}, {{end}}{{$name}}{{end}}{{else}}All services{{end}}</p>
-    </li>
-    {{end}}
-    {{end}}
-  </ol>
-  {{else}}
-  <p class="muted">No incidents recorded.</p>
-  {{end}}
-</section>
-{{end}}
