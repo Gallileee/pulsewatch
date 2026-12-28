@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/clock"
+	"github.com/Gallileee/pulsewatch/internal/cluster"
 	"github.com/Gallileee/pulsewatch/internal/config"
 	"github.com/Gallileee/pulsewatch/internal/metrics"
 	"github.com/Gallileee/pulsewatch/internal/monitor"
@@ -48,12 +49,21 @@ type Server struct {
 	Store       *store.Store
 	Metrics     *metrics.Metrics
 	Broker      *monitor.Broker
-	Clock       clock.Clock
-	Log         *slog.Logger
-	tmpl        *template.Template
-	mu          sync.RWMutex // guards Title, PublicURL, Targets, Maintenance and era
-	era         string       // names this config, in this process
-	kept        kept
+	// Cluster is set when this Pulsewatch is one of several.
+	Cluster Cluster
+	Clock   clock.Clock
+	Log     *slog.Logger
+	tmpl    *template.Template
+	mu      sync.RWMutex // guards Title, PublicURL, Targets, Maintenance and era
+	era     string       // names this config, in this process
+	kept    kept
+}
+
+// Cluster is what the page shows about the nodes (cluster.Cluster has it).
+type Cluster interface {
+	Status() cluster.Status
+	// Seen is what each node saw in the target's last check; nil if there was none.
+	Seen(target string) *[]cluster.Seen
 }
 
 // Update shows a reloaded config: the title, the page's address, the targets and the
@@ -221,11 +231,15 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	late := s.Metrics.Overdue(s.Clock.Now())
-	if len(late) == 0 {
+	alone := s.Cluster != nil && !s.Cluster.Status().Majority
+	if len(late) == 0 && !alone {
 		_, _ = w.Write([]byte("ok\n"))
 		return
 	}
 	w.WriteHeader(http.StatusServiceUnavailable)
+	if alone {
+		_, _ = fmt.Fprintln(w, "cluster: this node can't reach a majority of the nodes")
+	}
 	for _, o := range late {
 		what := "latest check " + notify.Duration(o.Age) + " ago"
 		if !o.Checked {
@@ -238,6 +252,9 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, _ = s.Metrics.WriteTo(w)
+	if s.Cluster != nil {
+		_ = writeClusterMetrics(w, s.Cluster.Status())
+	}
 }
 
 // events streams an event for every check, as server-sent events.

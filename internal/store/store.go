@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -437,12 +438,65 @@ func Load(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	var f file
-	if err := json.Unmarshal(data, &f); err != nil {
+	s, f, err := decode(data)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if f.Journal != "" {
+		if err := s.replay(JournalPath(path), f.Journal); err != nil {
+			return nil, err
+		}
+	}
+	s.finish()
+	return s, nil
+}
+
+// Encode is the whole store as a file has it.
+func (s *Store) Encode() ([]byte, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers, Announced: s.announced})
+}
+
+// Replace puts what Encode gave in place of everything in the store.
+func (s *Store) Replace(data []byte) error {
+	next, _, err := decode(data)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next.revision = s.revision + 1 // it only grows
+	next.finish()
+	s.series, s.incidents, s.trackers, s.announced, s.revision = next.series, next.incidents, next.trackers, next.announced, next.revision
+	s.journal = ""
+	return nil
+}
+
+// IDs are the targets it knows something about.
+func (s *Store) IDs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ids := slices.Collect(maps.Keys(s.series))
+	for id := range s.trackers {
+		ids = append(ids, id)
+	}
+	for _, inc := range s.incidents {
+		if inc.Open() {
+			ids = append(ids, inc.TargetID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+func decode(data []byte) (*Store, file, error) {
+	var f file
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, f, err
+	}
 	if f.Version != fileVersion {
-		return nil, fmt.Errorf("%s: version %d, this build reads version %d", path, f.Version, fileVersion)
+		return nil, f, fmt.Errorf("version %d, this build reads version %d", f.Version, fileVersion)
 	}
 	s := New()
 	for id, sr := range f.Series {
@@ -455,17 +509,16 @@ func Load(path string) (*Store, error) {
 	}
 	s.incidents = f.Incidents
 	s.announced = f.Announced
-	if f.Journal != "" {
-		if err := s.replay(JournalPath(path), f.Journal); err != nil {
-			return nil, err
-		}
-	}
+	return s, f, nil
+}
+
+// finish makes a store that was read ready for use.
+func (s *Store) finish() {
 	for _, sr := range s.series {
 		s.revision++
 		sr.revision = s.revision
 	}
 	s.clean()
-	return s, nil
 }
 
 // clean makes the loaded messages publishable (versions up to v0.9.0 saved errors with the whole

@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"reflect"
 	"slices"
 	"syscall"
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/clock"
+	"github.com/Gallileee/pulsewatch/internal/cluster"
 	"github.com/Gallileee/pulsewatch/internal/config"
 	"github.com/Gallileee/pulsewatch/internal/incident"
 	"github.com/Gallileee/pulsewatch/internal/metrics"
@@ -34,6 +36,7 @@ type runner struct {
 	broker     *monitor.Broker
 	clock      clock.Clock
 	log        *slog.Logger
+	cluster    *cluster.Cluster // nil when this Pulsewatch is alone
 
 	mon    *monitor.Monitor
 	cancel context.CancelFunc
@@ -42,14 +45,20 @@ type runner struct {
 
 // newRunner wires cfg up. It returns an error, and starts nothing, when a target can't be
 // checked as configured.
-func newRunner(cfg *config.Config, st *store.Store, version string, clk clock.Clock, log *slog.Logger) (*runner, error) {
+//
+// With a cluster, the history isn't this node's alone: what is forgotten is agreed on, too.
+func newRunner(cfg *config.Config, st *store.Store, cl *cluster.Cluster, version string, clk clock.Clock, log *slog.Logger) (*runner, error) {
 	checkers, err := checkersFor(cfg)
 	if err != nil {
 		return nil, err
 	}
-	closed := st.Forget(targetIDs(cfg), clk.Now())
+	var closed []incident.Incident
+	if cl == nil {
+		closed = st.Forget(targetIDs(cfg), clk.Now())
+	}
 	r := &runner{
-		cfg: cfg, store: st, metrics: metrics.New(version, described(cfg)),
+		cluster: cl,
+		cfg:     cfg, store: st, metrics: metrics.New(version, described(cfg)),
 		dispatcher: &notify.Dispatcher{Log: log, Notifiers: notifiersFor(cfg)},
 		broker:     monitor.NewBroker(), clock: clk, log: log,
 	}
@@ -58,6 +67,9 @@ func newRunner(cfg *config.Config, st *store.Store, version string, clk clock.Cl
 		Title: cfg.Title, PublicURL: cfg.PublicURL, Targets: cfg.Targets, Maintenance: cfg.Maintenance, Store: st,
 		Metrics: r.metrics, Broker: r.broker, Clock: clk, Log: log,
 	}
+	if cl != nil {
+		r.site.Cluster = cl
+	}
 	r.logClosed(closed)
 	return r, nil
 }
@@ -65,6 +77,9 @@ func newRunner(cfg *config.Config, st *store.Store, version string, clk clock.Cl
 func (r *runner) monitorFor(cfg *config.Config, checkers []check.Checker) *monitor.Monitor {
 	mon := monitor.New(cfg, checkers, r.store, r.metrics, r.dispatcher, r.clock, r.log)
 	mon.Broker = r.broker // open event streams carry on across reloads
+	if r.cluster != nil {
+		r.cluster.Use(mon, r.dispatcher.Notifiers)
+	}
 	return mon
 }
 
@@ -117,6 +132,10 @@ func (r *runner) reload(ctx context.Context, next *config.Config) error {
 		r.log.Warn("data_file changed: restart Pulsewatch to use it", "data_file", r.cfg.DataFile, "in_config", next.DataFile)
 		next.DataFile = r.cfg.DataFile
 	}
+	if !reflect.DeepEqual(next.Cluster, r.cfg.Cluster) {
+		r.log.Warn("cluster changed: restart Pulsewatch to use it")
+		next.Cluster = r.cfg.Cluster
+	}
 	checkers, err := checkersFor(next)
 	if err != nil {
 		return err
@@ -126,7 +145,9 @@ func (r *runner) reload(ctx context.Context, next *config.Config) error {
 	// Stop first: the trackers' state in the store is final, and nothing sends alerts while
 	// the notifiers change.
 	r.stop()
-	r.logClosed(r.store.Forget(targetIDs(next), r.clock.Now()))
+	if r.cluster == nil {
+		r.logClosed(r.store.Forget(targetIDs(next), r.clock.Now()))
+	}
 	r.metrics.SetTargets(described(next))
 	r.dispatcher.Notifiers = notifiersFor(next)
 	r.mon = r.monitorFor(next, checkers) // picks up the failure streaks and open incidents

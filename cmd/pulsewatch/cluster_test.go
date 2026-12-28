@@ -1,0 +1,347 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Three real Pulsewatch processes, killed, cut off and robbed of their disks. It takes a minute and a
+// half, so it runs when asked to: PULSEWATCH_CHAOS=1 go test ./cmd/pulsewatch -run Chaos -v
+
+type chaos struct {
+	t     *testing.T
+	bin   string
+	start time.Time
+	nodes []*process
+
+	mu     sync.Mutex
+	down   map[string]bool // what "all" or a node gets from the target
+	cut    map[string]bool // nodes that can't reach the others, nor be reached
+	alerts []string
+}
+
+type process struct {
+	c                   *chaos
+	name, web, peer     string
+	dir, config, output string
+	cmd                 *exec.Cmd
+}
+
+type clusterPage struct {
+	Overall struct{ Status, Text string }
+	Cluster struct {
+		Leader   string
+		Majority bool
+	}
+	Targets []struct {
+		Status    string
+		Locations []struct{ Node, Status string }
+	}
+	Incidents []struct {
+		ID, Target_name string
+		Resolved        *time.Time
+	}
+}
+
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+func newChaos(t *testing.T) *chaos {
+	t.Helper()
+	c := &chaos{t: t, start: time.Now(), down: map[string]bool{}, cut: map[string]bool{}, bin: filepath.Join(t.TempDir(), "pulsewatch.exe")}
+	args := []string{"build", "-o", c.bin}
+	if os.Getenv("PULSEWATCH_RACE") != "" {
+		args = append(args, "-race")
+	}
+	if out, err := exec.Command("go", append(args, ".")...).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.down["all"] || c.down[r.URL.Query().Get("from")] {
+			w.WriteHeader(500)
+		}
+	}))
+	t.Cleanup(target.Close)
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var a struct {
+			Kind     string
+			Incident struct {
+				Target_name string
+			}
+		}
+		data, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(data, &a)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.alerts = append(c.alerts, a.Kind+" "+a.Incident.Target_name)
+		t.Logf("%5.1fs alert: %s %s", time.Since(c.start).Seconds(), a.Kind, a.Incident.Target_name)
+	}))
+	t.Cleanup(hook.Close)
+	for _, name := range []string{"prague", "frankfurt", "helsinki"} {
+		c.nodes = append(c.nodes, &process{c: c, name: name, web: freeAddress(t), peer: freeAddress(t), dir: t.TempDir()})
+	}
+	for _, p := range c.nodes {
+		var nodes strings.Builder
+		for _, other := range c.nodes {
+			fmt.Fprintf(&nodes, "    - {name: %s, url: \"http://%s\"}\n", other.name, c.wire(p, other))
+		}
+		p.config, p.output = filepath.Join(p.dir, "pulsewatch.yaml"), filepath.Join(p.dir, "log.txt")
+		text := fmt.Sprintf(`listen: %q
+alerts:
+  - {url: %q}
+targets:
+  - {name: Web, url: "%s/?from=%s", interval: 5s}
+cluster:
+  node: %s
+  listen: %q
+  secret: a-secret-for-the-test
+  data_dir: %q
+  nodes:
+%s`, p.web, hook.URL, target.URL, p.name, p.name, p.peer, filepath.ToSlash(p.data()), nodes.String())
+		if err := os.WriteFile(p.config, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, p := range c.nodes {
+			p.kill()
+			if t.Failed() {
+				log, _ := os.ReadFile(p.output)
+				t.Logf("--- %s\n%s", p.name, log)
+			}
+		}
+	})
+	return c
+}
+
+// wire is a connection from one node to another that can be cut.
+func (c *chaos) wire(from, to *process) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			a, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer a.Close()
+				b, err := net.Dial("tcp", to.peer)
+				if err != nil {
+					return
+				}
+				defer b.Close()
+				pass := func(dst, src net.Conn) {
+					buf := make([]byte, 32<<10)
+					for {
+						n, err := src.Read(buf)
+						c.mu.Lock()
+						cut := c.cut[from.name] != c.cut[to.name]
+						c.mu.Unlock()
+						if err != nil || cut {
+							a.Close()
+							b.Close()
+							return
+						}
+						if _, err := dst.Write(buf[:n]); err != nil {
+							return
+						}
+					}
+				}
+				go pass(b, a)
+				pass(a, b)
+			}()
+		}
+	}()
+	return l.Addr().String()
+}
+
+func (p *process) data() string { return filepath.Join(p.dir, "data") }
+
+func (p *process) run() {
+	p.c.t.Helper()
+	log, err := os.OpenFile(p.output, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		p.c.t.Fatal(err)
+	}
+	defer log.Close()
+	p.cmd = exec.Command(p.c.bin, "-config", p.config)
+	p.cmd.Stdout, p.cmd.Stderr = log, log
+	if err := p.cmd.Start(); err != nil {
+		p.c.t.Fatal(err)
+	}
+}
+
+// kill is kill -9: no goodbye.
+func (p *process) kill() {
+	if p.cmd != nil {
+		_ = p.cmd.Process.Kill()
+		_ = p.cmd.Wait()
+		p.cmd = nil
+	}
+}
+
+func (p *process) page() (page clusterPage) {
+	res, err := http.Get("http://" + p.web + "/api/status")
+	if err != nil {
+		return page
+	}
+	defer res.Body.Close()
+	_ = json.NewDecoder(res.Body).Decode(&page)
+	return page
+}
+
+func (p *process) sees(status string, locations int) bool {
+	page := p.page()
+	return len(page.Targets) == 1 && page.Targets[0].Status == status && len(page.Targets[0].Locations) == locations
+}
+
+func (c *chaos) set(where map[string]bool, name string, on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	where[name] = on
+}
+
+func (c *chaos) count(alert string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, a := range c.alerts {
+		if a == alert {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *chaos) wait(limit time.Duration, what string, ok func() bool) {
+	c.t.Helper()
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if ok() {
+			c.t.Logf("%5.1fs %s", time.Since(c.start).Seconds(), what)
+			return
+		}
+	}
+	c.t.Fatalf("not within %s: %s", limit, what)
+}
+
+func (c *chaos) others(not *process) []*process {
+	var out []*process
+	for _, p := range c.nodes {
+		if p != not {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func startChaos(t *testing.T) *chaos {
+	if os.Getenv("PULSEWATCH_CHAOS") == "" {
+		t.Skip("set PULSEWATCH_CHAOS=1 to run it")
+	}
+	t.Parallel()
+	c := newChaos(t)
+	for _, p := range c.nodes {
+		p.run()
+	}
+	c.wait(30*time.Second, "all three pages show the target up from three places", func() bool {
+		return c.nodes[0].sees("up", 3) && c.nodes[1].sees("up", 3) && c.nodes[2].sees("up", 3)
+	})
+	return c
+}
+
+func TestChaosTheLeaderIsKilledAndLosesItsDisk(t *testing.T) {
+	c := startChaos(t)
+	c.set(c.down, "all", true)
+	c.wait(30*time.Second, "one alert about the outage", func() bool { return c.count("down Web") == 1 })
+	time.Sleep(time.Second)
+	name := c.nodes[0].page().Cluster.Leader
+	var dead *process
+	for _, p := range c.nodes {
+		if p.name == name {
+			dead = p
+		}
+	}
+	dead.kill()
+	left := c.others(dead)
+	c.wait(15*time.Second, "the leader "+name+" was killed, the others have a new one and still see the outage", func() bool {
+		a, b := left[0].page(), left[1].page()
+		return a.Cluster.Leader != "" && a.Cluster.Leader != name && a.Cluster.Leader == b.Cluster.Leader && left[0].sees("down", 2) && left[1].sees("down", 2)
+	})
+	c.set(c.down, "all", false)
+	c.wait(30*time.Second, "they tell about the recovery", func() bool { return c.count("recovered Web") == 1 })
+	c.wait(90*time.Second, "they tell that "+name+" is silent", func() bool { return c.count("down Pulsewatch in "+name) == 1 })
+
+	if err := os.RemoveAll(dead.data()); err != nil {
+		t.Fatal(err)
+	}
+	dead.run()
+	c.wait(30*time.Second, name+" is back with an empty disk, and has the history", func() bool {
+		page := dead.page()
+		for _, inc := range page.Incidents {
+			if inc.Target_name == "Web" && inc.Resolved != nil {
+				return page.Cluster.Majority
+			}
+		}
+		return false
+	})
+	c.wait(20*time.Second, "all three check again", func() bool { return left[0].sees("up", 3) })
+	if c.count("down Web") != 1 || c.count("recovered Web") != 1 {
+		t.Errorf("alerts: %q", c.alerts)
+	}
+}
+
+func TestChaosANodeIsCutOffAndThenTheMajorityIsGone(t *testing.T) {
+	c := startChaos(t)
+	alone := c.nodes[0]
+	others := c.others(alone)
+	c.set(c.cut, alone.name, true)
+	c.set(c.down, alone.name, true) // its own network is broken
+	c.wait(40*time.Second, alone.name+" is cut off and says so", func() bool {
+		page := alone.page()
+		return !page.Cluster.Majority && page.Overall.Status == "unknown"
+	})
+	res, err := http.Get("http://" + alone.web + "/healthz")
+	if err != nil || res.StatusCode != 503 {
+		t.Errorf("healthz of a node that is cut off: %v %v", res, err)
+	}
+	c.wait(15*time.Second, "the others go on without it", func() bool { return others[0].sees("up", 2) && others[1].sees("up", 2) })
+	c.set(c.cut, alone.name, false)
+	c.set(c.down, alone.name, false)
+	c.wait(30*time.Second, alone.name+" is back", func() bool { return alone.page().Cluster.Majority && alone.sees("up", 3) })
+
+	for _, p := range others {
+		p.kill()
+	}
+	c.set(c.down, "all", true)
+	c.wait(40*time.Second, "one of three is left: its page says that it isn't up to date", func() bool { return alone.page().Overall.Text == "Not up to date" })
+	time.Sleep(12 * time.Second) // two more failed checks
+	if n := c.count("down Web"); n != 0 {
+		t.Errorf("one node alone raised the alarm: %q", c.alerts)
+	}
+	others[0].run()
+	c.wait(40*time.Second, "two are a majority again, and now they tell", func() bool { return c.count("down Web") == 1 })
+}

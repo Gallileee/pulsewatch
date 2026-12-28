@@ -39,17 +39,17 @@ func sign(secret, from, to string, size int64, digest string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// peer sends messages to one node, one at a time and in order.
+// peer sends messages to one node. The small ones go one at a time and in order; a snapshot has a lane
+// of its own, so it doesn't hold up the heartbeats.
 type peer struct {
 	name, url, self, secret string
 	client                  *http.Client
-	queue                   chan []byte
+	queue, big              chan []byte
 }
 
 func newPeer(self, name, url, secret string) *peer {
-	return &peer{name: name, url: url, self: self, secret: secret, queue: make(chan []byte, 64),
+	return &peer{name: name, url: url, self: self, secret: secret, queue: make(chan []byte, 64), big: make(chan []byte),
 		client: &http.Client{
-			Timeout: 10 * time.Second,
 			// The secret's signature goes to the address in the config and nowhere else.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}}
@@ -60,6 +60,29 @@ func (p *peer) send(body []byte) {
 	select {
 	case p.queue <- body:
 	default:
+	}
+}
+
+// sendBig sends a snapshot, unless one is on its way already.
+func (p *peer) sendBig(body func() []byte) {
+	select {
+	case p.big <- nil: // the lane is free, and waits for the body
+		p.big <- body()
+	default:
+	}
+}
+
+// runBig sends the snapshots until ctx is done.
+func (p *peer) runBig(ctx context.Context, onError func(name string, err error)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.big:
+			if err := p.post(ctx, <-p.big); err != nil && ctx.Err() == nil {
+				onError(p.name, err)
+			}
+		}
 	}
 }
 
@@ -90,6 +113,9 @@ func (p *peer) run(ctx context.Context, onChange func(name string, err error)) {
 }
 
 func (p *peer) post(ctx context.Context, body []byte) error {
+	// A node that is gone without a word must not hold up the queue for long; 100 kB/s is slow enough.
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second+time.Duration(len(body)/100)*time.Millisecond)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url+messagePath, bytes.NewReader(body))
 	if err != nil {
 		return err

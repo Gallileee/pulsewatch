@@ -31,13 +31,13 @@ func TestAnEntryOfAnEarlierTermIsntCommittedByCounting(t *testing.T) {
 	for _, id := range []string{"b", "c"} {
 		n.Step(Message{Type: AppendAnswer, From: id, To: "a", Term: 4, Index: 2})
 	}
-	if n.Commit() != 0 {
-		t.Fatalf("committed up to %d", n.Commit())
+	if n.Commit() != 0 || n.Leads() {
+		t.Fatalf("committed up to %d, leads: %v", n.Commit(), n.Leads())
 	}
 	for _, id := range []string{"b", "c"} {
 		n.Step(Message{Type: AppendAnswer, From: id, To: "a", Term: 4, Index: 3})
 	}
-	if n.Commit() != 3 {
+	if n.Commit() != 3 || !n.Leads() {
 		t.Errorf("committed up to %d, want 3 with the entry of this term", n.Commit())
 	}
 }

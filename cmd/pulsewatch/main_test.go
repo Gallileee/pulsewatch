@@ -194,7 +194,7 @@ func TestServeAnswersItsOwnFirstCheck(t *testing.T) {
 	var log lockedBuffer
 	logger := slog.New(slog.NewTextHandler(&log, nil))
 	st := store.New()
-	r, err := newRunner(self("Before"), st, "test", clock.Real{}, logger)
+	r, err := newRunner(self("Before"), st, nil, "test", clock.Real{}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

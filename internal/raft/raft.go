@@ -199,8 +199,18 @@ func (n *Node) Term() uint64 { return n.hard.Term }
 // Leader is the leader of this term as far as the node knows, or "".
 func (n *Node) Leader() string { return n.lead }
 
+// Leads is true on a leader that knows all that was committed before its term. Until then it may lack
+// the last of what the leader before it did, and must not act on what it has.
+func (n *Node) Leads() bool {
+	term, _ := n.term(n.commit)
+	return n.role == Leader && term == n.hard.Term
+}
+
 // Commit is the last index known to be committed.
 func (n *Node) Commit() uint64 { return n.commit }
+
+// Log is what isn't compacted.
+func (n *Node) Log() []Entry { return slices.Clone(n.log) }
 
 // LogSize is how many entries are kept, for deciding when to Compact.
 func (n *Node) LogSize() int { return len(n.log) }
@@ -270,7 +280,7 @@ func (n *Node) Tick() {
 	n.elapsed++
 	if n.Joining() {
 		if n.elapsed >= n.cfg.ElectionTicks {
-			n.elapsed = 0
+			n.elapsed, n.lead = 0, ""
 			n.sayHello()
 		}
 		return
@@ -371,6 +381,9 @@ func (n *Node) sendLog(id string) {
 	if !ok { // compacted away
 		snap := n.snap
 		n.send(Message{Type: Install, To: id, Snapshot: &snap, Commit: n.commit})
+		// A big snapshot takes a while. Until it is there, the node should hear that there is a leader,
+		// and its answer (that this doesn't match) says that it is there.
+		n.send(Message{Type: Append, To: id, Index: n.snap.Index, LogTerm: n.snap.Term, Commit: n.commit})
 		return
 	}
 	n.send(Message{Type: Append, To: id, Index: p.next - 1, LogTerm: before, Entries: n.from(p.next, n.cfg.MaxBatch), Commit: n.commit})

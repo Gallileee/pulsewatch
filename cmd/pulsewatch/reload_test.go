@@ -98,7 +98,7 @@ func get(t *testing.T, h http.Handler, path string) string {
 
 func newTestRunner(t *testing.T, cfg *config.Config, log io.Writer) *runner {
 	t.Helper()
-	r, err := newRunner(cfg, store.New(), "test", clock.NewFake(t0), slog.New(slog.NewTextHandler(log, nil)))
+	r, err := newRunner(cfg, store.New(), nil, "test", clock.NewFake(t0), slog.New(slog.NewTextHandler(log, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ alerts:
 targets:
   - {name: Legacy, url: "${BASE}/down"}
   - {name: Website, url: "${BASE}/ok"}
-`), store.New(), "test", clk, slog.New(slog.NewTextHandler(&log, nil)))
+`), store.New(), nil, "test", clk, slog.New(slog.NewTextHandler(&log, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestStartingWithoutADownTargetClosesItsIncident(t *testing.T) {
 	_, err := newRunner(parse(t, `
 targets:
   - {name: Website, url: "${BASE}/ok"}
-`), st, "test", clock.NewFake(t0), slog.New(slog.NewTextHandler(&log, nil)))
+`), st, nil, "test", clock.NewFake(t0), slog.New(slog.NewTextHandler(&log, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
