@@ -44,7 +44,6 @@ func TestClusterProblems(t *testing.T) {
 		`node "frankfurt": url isn't an http(s) URL`:  {"http://10.0.0.2:8081", "10.0.0.2:8081"},
 		`node "frankfurt": url must be like`:          {"http://10.0.0.2:8081", "http://me:S3CRET@10.0.0.2:8081"},
 		`node "frankfurt": another node has the same`: {"10.0.0.2", "10.0.0.1"},
-		`data_file is for a single Pulsewatch`:        {"targets:", "data_file: x.json\ntargets:"},
 	} {
 		text := strings.Replace(clusterConfig, change[0], change[1], 1)
 		if text == clusterConfig {

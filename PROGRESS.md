@@ -18,9 +18,12 @@ Plan: docs/plans/2026-12-28-cluster.md. For users: docs/cluster.md.
   without its disk that believed a leader that had slept through an election.
 - `cmd/pulsewatch/cluster_test.go` runs real processes when `PULSEWATCH_CHAOS` is set; CI does, with `-race`.
 
+- `internal/cluster/history.go` takes over the history of a single Pulsewatch, in pieces of 32 kB through the
+  log; `store.Merge` puts it under what the cluster has. A new cluster holds its first verdicts back until every
+  node said whether it has one, so an outage that is going on stays the same incident.
+
 Next steps:
-1. Taking over the history of a single Pulsewatch (`data_file`) when it becomes a cluster.
-2. Handing over the leadership at a normal stop, so an update of the leader has no gap of 2-4 seconds.
+1. Handing over the leadership at a normal stop, so an update of the leader has no gap of 2-4 seconds.
 
 ## 2026-12-28: conditions in `expect_json`
 

@@ -149,7 +149,9 @@ func run() error {
 			return err
 		}
 	}
-	if cfg.DataFile != "" {
+	if cl != nil {
+		cl.TakeOver(cfg.DataFile)
+	} else if cfg.DataFile != "" {
 		loaded, err := store.Load(cfg.DataFile)
 		switch {
 		case err == nil:
@@ -214,6 +216,9 @@ func describeConfig(w io.Writer, path string) error {
 	if c := cfg.Cluster; c != nil {
 		n := len(c.Nodes)
 		fmt.Fprintf(w, "node %s of a cluster of %d, which works while %d are there and can agree\n", c.Node, n, n/2+1)
+		if cfg.DataFile != "" {
+			fmt.Fprintf(w, "the cluster takes over the history in %s, once, if this node has it\n", cfg.DataFile)
+		}
 	}
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, t := range cfg.Targets {
@@ -231,6 +236,9 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 	defer cancel()
 	// A reload keeps the address and the data file, but replaces r.cfg: read them once, here.
 	address, dataFile, log := r.cfg.Listen, r.cfg.DataFile, r.log
+	if r.cluster != nil {
+		dataFile = "" // the cluster keeps the history; this one is only read
+	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("web server: %w", err)

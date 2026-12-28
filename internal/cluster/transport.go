@@ -112,6 +112,7 @@ func (p *peer) send(e envelope) {
 	}
 	q.Sent = append(q.Sent, e.Sent...)
 	q.Presence = cmp.Or(e.Presence, q.Presence)
+	q.History = cmp.Or(e.History, q.History)
 	select {
 	case p.wake <- struct{}{}:
 	default:

@@ -57,11 +57,12 @@ type member struct {
 	notifiers []notify.Notifier
 	alerts    []config.Alert
 	metrics   *metrics.Metrics
+	oldFile   string // the history to take over
 }
 
 var quick = timing{
 	tick: 5 * time.Millisecond, presence: 40 * time.Millisecond, silent: 300 * time.Millisecond, nodes: 300 * time.Millisecond,
-	settle: 300 * time.Millisecond, lost: 700 * time.Millisecond, retry: 50 * time.Millisecond, giveUp: 30 * time.Second, stop: 2 * time.Second,
+	settle: 300 * time.Millisecond, lost: 700 * time.Millisecond, retry: 50 * time.Millisecond, giveUp: 30 * time.Second, stop: 2 * time.Second, history: 2 * time.Second,
 }
 
 var lastPort atomic.Int32
@@ -80,8 +81,14 @@ func freeAddress(t *testing.T) string {
 	return ""
 }
 
+// room is for a few clusters at a time: with a tick of 5 ms, a busy machine changes their leaders all
+// the time, and most tests are about one that stays.
+var room = make(chan struct{}, 3)
+
 func newWorld(t *testing.T, size int, targets ...string) *world {
 	t.Helper()
+	room <- struct{}{}
+	t.Cleanup(func() { <-room })
 	w := &world{t: t, status: map[string]check.Status{}, cut: map[string]bool{}, compact: compactAfter}
 	for _, name := range targets {
 		w.targets = append(w.targets, config.Target{ID: name, Name: name, Type: "http", Interval: config.Duration(200 * time.Millisecond), Timeout: config.Duration(100 * time.Millisecond)})
@@ -168,7 +175,8 @@ func (m *member) start() {
 		}
 		return err == nil
 	})
-	c.timing, c.compact = m.timing, m.w.compact
+	c.timing, c.compact, c.piece = m.timing, m.w.compact, 100
+	c.TakeOver(m.oldFile)
 	for _, p := range c.peers {
 		p.client.Transport = m
 	}

@@ -261,7 +261,8 @@ func (n *Node) from(index uint64, limit int) []Entry {
 		return nil
 	}
 	part := n.log[index-n.snap.Index-1:]
-	return slices.Clone(part[:min(len(part), limit)])
+	part = part[:min(len(part), limit)]
+	return slices.Clone(part)
 }
 
 func (n *Node) send(m Message) {
@@ -415,7 +416,19 @@ func (n *Node) sendLog(id string) {
 		n.send(Message{Type: Append, To: id, Index: n.snap.Index, LogTerm: n.snap.Term, Commit: n.commit, Round: n.round})
 		return
 	}
-	n.send(Message{Type: Append, To: id, Index: p.next - 1, LogTerm: before, Entries: n.from(p.next, n.cfg.MaxBatch), Commit: n.commit, Round: n.round, Sure: sure})
+	n.send(Message{Type: Append, To: id, Index: p.next - 1, LogTerm: before, Entries: upTo(n.from(p.next, n.cfg.MaxBatch), maxBytes), Commit: n.commit, Round: n.round, Sure: sure})
+}
+
+// maxBytes of entries go in one message, or one entry: big ones would keep the heartbeats waiting.
+const maxBytes = 128 << 10
+
+func upTo(entries []Entry, bytes int) []Entry {
+	for i, e := range entries {
+		if bytes -= len(e.Data); bytes < 0 && i > 0 {
+			return entries[:i]
+		}
+	}
+	return entries
 }
 
 // followed is whether a majority, joining nodes not counted, answered a broadcast from round on.

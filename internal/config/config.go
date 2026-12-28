@@ -92,7 +92,8 @@ type Config struct {
 	Title string `yaml:"title"`
 	// Listen is the address of the web server, ":8080" by default.
 	Listen string `yaml:"listen"`
-	// DataFile keeps the history across restarts; empty keeps it in memory only.
+	// DataFile keeps the history across restarts; empty keeps it in memory only. A cluster takes the
+	// history in it over, once, and keeps its own in Cluster.DataDir.
 	DataFile string `yaml:"data_file"`
 	// MaxConcurrent limits how many checks run at the same time (10 by default).
 	MaxConcurrent int `yaml:"max_concurrent"`
@@ -492,9 +493,6 @@ func (c *Config) validate(items map[string][]*yaml.Node) error {
 	if c.Cluster != nil {
 		for _, problem := range c.Cluster.problems() {
 			add("cluster: %s", problem)
-		}
-		if c.DataFile != "" {
-			add("data_file is for a single Pulsewatch: in a cluster the history is in cluster.data_dir")
 		}
 	}
 	if len(c.Targets) == 0 {
