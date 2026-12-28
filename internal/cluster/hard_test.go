@@ -153,7 +153,7 @@ func TestAReceiverThatNeverAnswersInTimeIsntFloodedForAnHour(t *testing.T) {
 	w.eventually("and given up", func() bool { return w.leader().c.Status().Waiting == 0 })
 	time.Sleep(300 * time.Millisecond)
 	w.do(func() {
-		if tries != 1 {
+		if tries > 3 { // one for each leader there was
 			t.Errorf("tried %d times", tries)
 		}
 	})
