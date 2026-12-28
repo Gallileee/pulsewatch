@@ -9,6 +9,7 @@
   majority says so on its page, in `/healthz` and with an alert of its own. The page and the JSON show what
   each node saw, and `/metrics` the state of the cluster. Without the block nothing changes. See
   [docs/cluster.md](docs/cluster.md).
+
 ## v0.12.0 — Conditions in JSON checks, and a much lighter status page (2026-12-28)
 
 - **Conditions in `expect_json`:** a value can be a limit (`queue.waiting: {at_most: 500}`, also
