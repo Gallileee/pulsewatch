@@ -26,7 +26,8 @@ Start them all: the first start needs every node, later ones only a majority. Th
 is the status page. [examples/cluster](../examples/cluster) runs three on one machine with Compose.
 
 - **A Pulsewatch that you have becomes one of the nodes:** stop it, and leave its `data_file` in the config. The
-  cluster takes the history over, with an outage that is going on, and every node has it. The other nodes may have
+  cluster takes the history over, with an outage that is going on, and every node has it. Its first verdicts wait
+  for that, a few seconds, or longer with hundreds of targets and slow lines. The other nodes may have
   the same line without the file. This happens once: later the file isn't read any more, and can go. If several nodes
   have one, the first to come wins. A file that can't be read stops the node, so that the history isn't
   silently missing.

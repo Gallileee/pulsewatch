@@ -8,8 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
+	"github.com/Gallileee/pulsewatch/internal/incident"
+	"github.com/Gallileee/pulsewatch/internal/notify"
+	"github.com/Gallileee/pulsewatch/internal/raft"
 	"github.com/Gallileee/pulsewatch/internal/store"
 )
 
@@ -20,7 +24,7 @@ import (
 // that is going on isn't taken for a new one.
 
 // partSize keeps an entry small enough for the slowest network that the heartbeats bear.
-const partSize = 128 << 10
+const partSize = 32 << 10
 
 // part is a piece of a gzipped history.
 type part struct {
@@ -53,6 +57,7 @@ type handing struct {
 	size    int // of a piece
 	asked   int // the piece sent last, and when
 	askedAt time.Time
+	leader  string // whom it was sent to
 }
 
 func (h *handing) parts() int { return (len(h.data) + h.size - 1) / h.size }
@@ -61,8 +66,23 @@ func (h *handing) parts() int { return (len(h.data) + h.size - 1) / h.size }
 // there: all nodes can have the same config, and one of them the file. Call it before Run.
 func (c *Cluster) TakeOver(file string) { c.oldFile = file }
 
-func (c *Cluster) readOld() error {
+// offers is whether this node has a history that may still be wanted.
+func (c *Cluster) offers() bool {
 	if c.oldFile == "" || c.taken.Done {
+		return false
+	}
+	_, err := os.Stat(c.oldFile)
+	return err == nil
+}
+
+// readOld reads the file once it is known that nobody took a history over before. A node that lost its
+// disk has to catch up first to know.
+func (c *Cluster) readOld() error {
+	if c.read || c.node.Joining() {
+		return nil
+	}
+	c.read = true
+	if !c.offers() {
 		return nil
 	}
 	old, err := store.Load(c.oldFile)
@@ -86,9 +106,7 @@ func (c *Cluster) readOld() error {
 	}
 	sum := sha256.Sum256(data.Bytes())
 	h := &handing{id: hex.EncodeToString(sum[:]), data: data.Bytes(), size: c.piece, asked: -1}
-	c.mu.Lock()
 	c.handing = h
-	c.mu.Unlock()
 	c.log.Info("a history for the cluster to take over", "file", c.oldFile, "targets", len(old.IDs()), "pieces", h.parts())
 	return nil
 }
@@ -103,9 +121,7 @@ func (c *Cluster) handOver(now time.Time) {
 		if c.taken.ID != h.id {
 			c.log.Warn("the cluster has taken over a history already, this one is left out", "file", c.oldFile)
 		}
-		c.mu.Lock()
 		c.handing = nil
-		c.mu.Unlock()
 		return
 	}
 	next := 0
@@ -114,16 +130,16 @@ func (c *Cluster) handOver(now time.Time) {
 	} else if c.taken.Have > 0 && now.Sub(c.progress) < c.timing.history/2 {
 		return // another node's is on its way
 	}
-	if next == h.asked && now.Sub(h.askedAt) < 20*c.timing.tick {
-		return
+	if lead := c.node.Leader(); next == h.asked && lead == h.leader && now.Sub(h.askedAt) < 100*c.timing.tick {
+		return // on its way; on a slow line that takes a while, and once more would make it longer
 	}
-	h.asked, h.askedAt = next, now
+	h.asked, h.askedAt, h.leader = next, now, c.node.Leader()
 	data := h.data[next*h.size : min((next+1)*h.size, len(h.data))]
 	c.handle(incoming{c.cfg.Node, envelope{History: &part{ID: h.id, Node: c.cfg.Node, Index: next, Of: h.parts(), At: c.now().UTC(), Data: data}}})
 }
 
 // takePart applies a piece, and with the last one the whole.
-func (c *Cluster) takePart(p part) {
+func (c *Cluster) takePart(p part, e *raft.Entry) {
 	if !c.taken.wants(p) {
 		return // sent twice
 	}
@@ -141,7 +157,8 @@ func (c *Cluster) takePart(p part) {
 	}
 	data := c.taken.Data
 	c.taken = takenOver{Done: true, ID: p.ID}
-	if err := c.mergeOld(p, data); err != nil {
+	ended, err := c.mergeOld(p, data)
+	if err != nil {
 		c.log.Error("the history couldn't be taken over", "from", p.Node, "error", err)
 		return
 	}
@@ -149,20 +166,25 @@ func (c *Cluster) takePart(p part) {
 	m := c.monitor
 	c.mu.Unlock()
 	m.Refresh()
+	c.applying, c.alerts = e, 0
+	for _, inc := range ended { // the single Pulsewatch told about these outages, and couldn't tell about their end
+		c.Send(notify.Alert{Kind: notify.KindRecovered, Incident: inc})
+	}
+	c.applying = nil
 	c.log.Info("history taken over: data_file isn't needed any more", "from", p.Node, "targets", len(c.store.IDs()))
 }
 
-func (c *Cluster) mergeOld(p part, data []byte) error {
+func (c *Cluster) mergeOld(p part, data []byte) ([]incident.Incident, error) {
 	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != p.ID {
-		return errors.New("the pieces don't make what was sent")
+		return nil, errors.New("the pieces don't make what was sent")
 	}
 	z, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	text, err := io.ReadAll(z)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return c.store.Merge(text, p.At)
 }
@@ -174,7 +196,7 @@ func (c *Cluster) waitsForHistory(now time.Time) bool {
 		return false
 	}
 	c.mu.Lock()
-	coming, all := c.handing != nil, len(c.present) == len(c.cfg.Nodes)-1
+	coming, all := !c.read || c.handing != nil, len(c.present) == len(c.cfg.Nodes)-1
 	for _, h := range c.present {
 		coming = coming || (h.History && now.Sub(h.at) < c.timing.silent)
 	}

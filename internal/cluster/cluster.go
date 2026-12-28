@@ -36,7 +36,7 @@ import (
 
 // recordVersion is that of what is in the log. A node that finds a higher one stops: it would do
 // something else with it than the newer nodes.
-const recordVersion = 1
+const recordVersion = 2
 
 // record is an entry of the log: one of its parts is set.
 type record struct {
@@ -163,6 +163,7 @@ type Cluster struct {
 	handing   *handing  // what this node has to hand over
 
 	oldFile string
+	read    bool // whether there was one is known, and it was read
 	piece   int
 
 	mu        sync.Mutex // guards the rest
@@ -342,9 +343,6 @@ func (c *Cluster) Run(stop context.Context) error {
 	if err := c.work(); err != nil {
 		return err
 	}
-	if err := c.readOld(); err != nil {
-		return err
-	}
 	tick := time.NewTicker(c.timing.tick)
 	defer tick.Stop()
 	var spoke time.Time
@@ -373,8 +371,18 @@ func (c *Cluster) Run(stop context.Context) error {
 				c.handle(<-c.in)
 			}
 		}
+		had := c.taken.Have
 		if err := c.work(); err != nil {
 			return err
+		}
+		if err := c.readOld(); err != nil {
+			return err
+		}
+		if c.taken.Have != had && deadline.IsZero() { // no need to wait for the next tick
+			c.handOver(time.Now())
+			if err := c.work(); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -470,7 +478,7 @@ func (c *Cluster) voters(t config.Target, now time.Time) (interval time.Duration
 
 func (c *Cluster) sayPresent() {
 	c.mu.Lock()
-	p := presence{Now: time.Now(), Version: c.version, Targets: c.intervals(), History: c.handing != nil}
+	p := presence{Now: time.Now(), Version: c.version, Targets: c.intervals(), History: c.handing != nil || (!c.read && c.offers())}
 	c.mu.Unlock()
 	for name := range c.peers {
 		c.send(name, envelope{Presence: &p})
@@ -589,7 +597,7 @@ func (c *Cluster) apply(e raft.Entry) error {
 		}
 		c.mu.Unlock()
 	case r.History != nil:
-		c.takePart(*r.History)
+		c.takePart(*r.History, &e)
 	case r.Keep != nil:
 		for _, inc := range c.store.Forget(r.Keep.IDs, r.Keep.At) {
 			c.log.Warn("target removed from the config: its open incident is closed",
@@ -621,8 +629,11 @@ func (c *Cluster) state() ([]byte, error) {
 		return nil, err
 	}
 	c.mu.Lock()
-	s := snapshot{V: recordVersion, Store: history, Seen: maps.Clone(c.seen), Outbox: slices.Clone(c.outbox), Taken: c.taken}
+	s := snapshot{V: 1, Store: history, Seen: maps.Clone(c.seen), Outbox: slices.Clone(c.outbox), Taken: c.taken}
 	c.mu.Unlock()
+	if c.taken.ID != "" {
+		s.V = 2
+	}
 	var out bytes.Buffer
 	z, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
 	if err := errors.Join(json.NewEncoder(z).Encode(s), z.Close()); err != nil {
@@ -660,7 +671,10 @@ func (c *Cluster) restore(data []byte) error {
 }
 
 func (c *Cluster) propose(r record) {
-	r.V = recordVersion
+	r.V = 1
+	if r.History != nil {
+		r.V = 2
+	}
 	data, err := json.Marshal(r)
 	if err == nil {
 		_, err = c.node.Propose(data)

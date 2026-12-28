@@ -1,11 +1,13 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/incident"
+	"github.com/Gallileee/pulsewatch/internal/notify"
 )
 
 // feed records checks a minute apart, with an incident after two failures in a row.
@@ -37,7 +39,7 @@ func merged(t *testing.T, st, older *Store, at time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Merge(data, at); err != nil {
+	if _, err := st.Merge(data, at); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -85,6 +87,7 @@ func TestMergeAnOutageThatGoesOn(t *testing.T) {
 		"nothing is known yet":         {"", 1, 3, true, time.Time{}},
 		"it was noticed again":         {"xxx", 1, 6, true, time.Time{}},
 		"it is over":                   {"...", 1, 3, false, later},
+		"one failure so far":           {"x", 1, 4, true, time.Time{}},
 		"over, and there is a new one": {"..xx", 2, 3, false, later},
 	} {
 		older, st := New(), New()
@@ -127,5 +130,57 @@ func TestMergeDropsTheFuture(t *testing.T) {
 	}
 	if _, ok := st.Last("api"); ok {
 		t.Error("a check from tomorrow")
+	}
+}
+
+// The cluster has run for days, longer than it keeps single checks.
+func TestMergeLate(t *testing.T) {
+	start := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	later := start.Add(24 * time.Hour)
+	older, st := New(), New()
+	feed(older, "web", start, ".xxx")
+	feed(st, "web", later, strings.Repeat(".", 200)+strings.Repeat("x", 100))
+	data, err := older.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := st.Merge(data, later.Add(10*time.Hour))
+	if err != nil || len(ended) != 1 || !ended[0].Resolved.Equal(later) {
+		t.Fatalf("ended: %+v %v", ended, err)
+	}
+	all := st.Incidents()
+	if len(all) != 2 || !all[0].Open() || !all[0].Started.Equal(later.Add(200*time.Minute)) || all[1].Open() {
+		t.Errorf("incidents: %+v", all)
+	}
+}
+
+// The old machine's clock was a little ahead: that must not cost the history.
+func TestMergeFromAClockThatIsAhead(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	older, st := New(), New()
+	feed(older, "web", now.Add(-500*time.Minute+30*time.Second), strings.Repeat(".", 500)+"x")
+	merged(t, st, older, now)
+	if _, n := st.Uptime("web", 24*time.Hour, now); n != 501 {
+		t.Errorf("%d checks are left of 501", n)
+	}
+	last, ok := st.Last("web")
+	if !ok || last.Status != check.Down || last.At.After(now) {
+		t.Errorf("the last check: %+v", last)
+	}
+	feed(st, "web", now.Add(time.Second), ".")
+	if last, _ := st.Last("web"); last.Status != check.Up {
+		t.Errorf("the next check doesn't count: %+v", last)
+	}
+}
+
+func TestMergeAnnouncedMaintenance(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	a, b := notify.Window{Title: "a", Start: now, End: now.Add(time.Hour)}, notify.Window{Title: "b", Start: now, End: now.Add(time.Hour)}
+	older, st := New(), New()
+	older.SetAnnounced([]notify.Window{a, b})
+	st.SetAnnounced([]notify.Window{b})
+	merged(t, st, older, now)
+	if got := st.Announced(); len(got) != 2 {
+		t.Errorf("announced: %+v", got)
 	}
 }

@@ -216,6 +216,9 @@ func describeConfig(w io.Writer, path string) error {
 	if c := cfg.Cluster; c != nil {
 		n := len(c.Nodes)
 		fmt.Fprintf(w, "node %s of a cluster of %d, which works while %d are there and can agree\n", c.Node, n, n/2+1)
+		if cfg.DataFile != "" {
+			fmt.Fprintf(w, "the cluster takes over the history in %s, once, if this node has it\n", cfg.DataFile)
+		}
 	}
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, t := range cfg.Targets {

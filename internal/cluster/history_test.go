@@ -127,6 +127,8 @@ func TestAHistoryThatCannotBeReadStopsTheNode(t *testing.T) {
 	m := w.nodes[0]
 	m.oldFile = filepath.Join(t.TempDir(), "history.json")
 	must(t, os.WriteFile(m.oldFile, []byte("{broken"), 0o600))
+	w.nodes[1].start()
+	w.nodes[2].start()
 	m.start()
 	select {
 	case <-m.done:
@@ -138,4 +140,37 @@ func TestAHistoryThatCannotBeReadStopsTheNode(t *testing.T) {
 	}
 	m.cancel()
 	m.cancel = nil
+}
+
+// The file comes when the cluster has run for a while, and knows that the old outage is over: whoever was told
+// about it is told about its end.
+func TestTheEndOfAnOutageFromALateFileIsTold(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 3, "web", "api")
+	w.startAll()
+	w.eventually("up", func() bool { return w.nodes[1].checks("web") > 3 })
+	m := w.nodes[1]
+	m.stop()
+	m.oldFile = oldHistory(t, true)
+	m.start()
+	w.eventually("it is told", func() bool { return w.heard("recovered web") == 1 })
+	w.same()
+	if n := w.heard("down web"); n != 0 {
+		t.Errorf("%d alerts about an outage that is over", n)
+	}
+}
+
+// A node that lost its disk learns first that a history was taken over, before it looks at its file.
+func TestADamagedFileThatIsntNeededAnyMoreDoesNoHarm(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 3, "web", "api")
+	m := w.nodes[1]
+	m.oldFile = oldHistory(t, false)
+	w.startAll()
+	w.eventually("it was taken over", func() bool { return w.nodes[0].checks("web") > oldChecks })
+	m.stop()
+	must(t, os.RemoveAll(m.cfg.DataDir), os.WriteFile(m.oldFile, []byte("{broken"), 0o600))
+	m.start()
+	w.eventually("it is back", func() bool { return m.checks("web") > oldChecks })
+	w.same()
 }
