@@ -2,14 +2,19 @@
 
 ## Unreleased
 
+## v0.13.0 — Several Pulsewatches as one (2026-12-28)
+
 - **Several Pulsewatches as one:** with a `cluster:` block, three or more of them in different places check
   the same targets and keep one history. A target is down only if a majority saw it down; if fewer did, it is
   degraded ("down from 1 of 3 locations"), without an alert. When a node dies the others go on, send what it
   couldn't, and tell about it; one that comes back catches up, also with an empty disk. A node without a
   majority says so on its page, in `/healthz` and with an alert of its own. The page and the JSON show what
-  each node saw, and `/metrics` the state of the cluster. The history of a single Pulsewatch is taken over: leave
-  its `data_file` in the config of one node. Without the block nothing changes. See
+  each node saw, and `/metrics` the state of the cluster. Without the block nothing changes. See
   [docs/cluster.md](docs/cluster.md).
+- **A cluster takes over the history of a single Pulsewatch:** leave its `data_file` in the config of one node.
+  All nodes get the 90 days, and an outage that is going on stays the same incident.
+- Clusters are new. They were tested with a simulation of 30,000 failing clusters, and with real processes that
+  were killed, cut off and robbed of their disks, but on one machine: not yet on servers far apart, or for days.
 
 ## v0.12.0 — Conditions in JSON checks, and a much lighter status page (2026-12-28)
 
