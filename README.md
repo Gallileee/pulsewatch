@@ -115,8 +115,10 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   loaded. Target names, maintenance titles and notes are published as you write them.
 - **History:** the last 60 checks, hourly totals for 90 days and the spread of response times for
   8 days, per target. It's saved to a
-  JSON file every minute and on shutdown, written to a temporary file and renamed so a crash
-  can't corrupt it. A file that can't be read is moved aside, not overwritten.
+  JSON file on shutdown and about once an hour, written to a temporary file and renamed so a crash
+  can't corrupt it. Every minute in between, only what changed is added to `<data_file>.journal`:
+  a few kB instead of megabytes. Copy both files to back up a running Pulsewatch. A file that can't
+  be read is moved aside, not overwritten.
 - **Config reload:** `kill -HUP <pid>` (or `docker kill -s HUP <container>`) reads the config
   file again without a restart. Targets, alerts, maintenance windows, the title and the
   incident settings change; the history, open incidents, failure streaks, metric counters and
@@ -131,9 +133,9 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     and the 95th percentile of every 3 hours, and of the week.
     The history (incidents and completed maintenance, the latest first) is listed below, and
     planned maintenance above the targets.
-  - **Live updates:** the page listens to **server-sent events**. After each check it fetches
-    the re-rendered part once a second at most. Without JavaScript it still works, as a plain
-    page.
+  - **Live updates:** the page listens to **server-sent events**. After each check, and once a
+    second at most, it fetches the cards that changed. The server makes a card once per check, not
+    once per visitor. Without JavaScript it still works, as a plain page.
   - **Look:** light and dark themes, phone to desktop, and a strict Content-Security-Policy
     (no inline scripts or styles).
 - **API and metrics:**
@@ -449,11 +451,11 @@ next evening, and one for the outage endpoint ended two days before (it's in the
 | `internal/config` | YAML (strict: unknown keys are errors), defaults, `${ENV}` in values, validation. |
 | `internal/check` | The HTTP (text and JSON), TLS, DNS and TCP checks; a result is up, degraded or down (or maintenance), with a message. |
 | `internal/incident` | A small state machine per target: failure and success streaks, incidents. |
-| `internal/store` | Recent checks, hourly totals and response-time histograms; uptime and daily bars; atomic JSON save. |
+| `internal/store` | Recent checks, hourly totals and response-time histograms; uptime and daily bars; atomic JSON save and a journal of the changes. |
 | `internal/monitor` | One goroutine per target, a semaphore for concurrency, and the event broker for live updates. |
 | `internal/notify` | Webhook, Discord and Slack formats, retries with backoff, sending in the background. |
 | `internal/metrics` | Prometheus text format written by hand: a handful of series need no client library. |
-| `internal/web` | Status page (`html/template`, embedded files), JSON, calendar, incident feed, SSE, metrics, security headers. |
+| `internal/web` | Status page (`html/template`, embedded files) made once per change, JSON, calendar, incident feed, SSE, metrics, security headers. |
 | `internal/clock` | Real and fake clocks, so tests move time instead of sleeping. |
 | `internal/demo` | The misbehaving demo service. |
 

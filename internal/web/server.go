@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"crypto/rand"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -49,7 +51,9 @@ type Server struct {
 	Clock       clock.Clock
 	Log         *slog.Logger
 	tmpl        *template.Template
-	mu          sync.RWMutex // guards Title, PublicURL, Targets and Maintenance
+	mu          sync.RWMutex // guards Title, PublicURL, Targets, Maintenance and era
+	era         string       // names this config, in this process
+	kept        kept
 }
 
 // Update shows a reloaded config: the title, the page's address, the targets and the
@@ -58,6 +62,7 @@ func (s *Server) Update(title, publicURL string, targets []config.Target, window
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Title, s.PublicURL, s.Targets, s.Maintenance = title, publicURL, targets, windows
+	s.era = rand.Text()
 }
 
 // shown returns what the page shows now: the title, the targets and the maintenance windows.
@@ -70,11 +75,14 @@ func (s *Server) shown() (string, []config.Target, []config.Maintenance) {
 // Handler returns the routes.
 func (s *Server) Handler() http.Handler {
 	s.parse()
+	s.mu.Lock()
+	s.era = rand.Text()
+	s.mu.Unlock()
 	static, _ := fs.Sub(staticFiles, "static")
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page("index.html"))
-	mux.HandleFunc("GET /partials/live", s.page("live"))
+	mux.HandleFunc("GET /partials/live", s.livePart)
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("GET /metrics", s.metrics)
@@ -91,9 +99,14 @@ func (s *Server) Handler() http.Handler {
 // Pulsewatch running (GitHub Pages, any web server).
 func (s *Server) WriteSite(dir string) error {
 	s.parse()
-	title, targets, windows := s.shown()
-	page := Build(title, targets, windows, s.Store, s.Clock.Now())
-	page.Static = true
+	s.kept.mu.Lock()
+	defer s.kept.mu.Unlock()
+	c := s.current()
+	page := s.build(c)
+	if err := s.addCards(&page, c.era, ""); err != nil {
+		return err
+	}
+	page.Static, page.Version = true, "" // nobody to ask for the changes
 	if err := os.MkdirAll(filepath.Join(dir, "static"), 0o755); err != nil {
 		return err
 	}
@@ -108,7 +121,7 @@ func (s *Server) WriteSite(dir string) error {
 	files := map[string][]byte{
 		"index.html":      html.Bytes(),
 		"status.json":     append(data, '\n'),
-		"maintenance.ics": Calendar(title, windows, targets, page.Generated),
+		"maintenance.ics": Calendar(c.title, c.windows, c.targets, page.Generated),
 		"incidents.atom":  s.feed(),
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "badge"), 0o755); err != nil {
@@ -154,38 +167,43 @@ func (s *Server) parse() {
 	}).ParseFS(templateFiles, "templates/*.html"))
 }
 
-func (s *Server) build() Page {
-	title, targets, windows := s.shown()
-	return Build(title, targets, windows, s.Store, s.Clock.Now())
-}
-
 func (s *Server) page(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		body, done := compressed(w, r)
-		defer done()
-		if err := s.tmpl.ExecuteTemplate(body, name, s.build()); err != nil && s.Log != nil {
-			s.Log.Error("rendering the page", "template", name, "error", err)
-		}
+		s.serve(w, r, name, "")
 	}
 }
 
+// livePart is the page's part that changes, for the open pages. One that says which version it has
+// (?since=) gets marks instead of the cards that are the same.
+func (s *Server) livePart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.serve(w, r, "live", r.URL.Query().Get("since"))
+}
+
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	data, err := json.MarshalIndent(s.build(), "", "  ")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Access-Control-Allow-Origin", "*") // public data: other pages may embed it
+	s.serve(w, r, "status", "")
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, name, since string) {
+	gzip := acceptsGzip(r)
+	body, err := s.answer(name, since, gzip)
 	if err != nil {
 		if s.Log != nil {
-			s.Log.Error("writing the status as JSON", "error", err)
+			s.Log.Error("making an answer", "name", name, "error", err)
 		}
-		http.Error(w, "the status can't be written as JSON", http.StatusInternalServerError)
+		http.Error(w, "the status can't be shown", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Access-Control-Allow-Origin", "*") // public data: other pages may embed it
-	body, done := compressed(w, r)
-	defer done()
-	_, _ = body.Write(append(data, '\n'))
+	w.Header().Add("Vary", "Accept-Encoding")
+	if gzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	_, _ = w.Write(body)
 }
 
 // calendar serves the maintenance windows for calendar apps to subscribe to.

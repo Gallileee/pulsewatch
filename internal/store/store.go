@@ -56,6 +56,11 @@ type Series struct {
 	Last   *check.Result `json:"last,omitempty"`
 	Recent []Point       `json:"recent"`
 	Hours  []Hour        `json:"hours"` // oldest first
+	// revision is the store's when this series last changed.
+	revision uint64
+	// unsaved is the number of checks since the last save, unsavedFrom the hour of the first.
+	unsaved     int
+	unsavedFrom int64
 }
 
 // Store holds every target's history.
@@ -65,11 +70,36 @@ type Store struct {
 	incidents []incident.Incident // oldest first
 	trackers  map[string]incident.State
 	announced []notify.Window
+	revision  uint64
+
+	saving           sync.Mutex // one save at a time; taken before mu
+	journal          string     // the ID of the journal that SaveChanges adds to; "" for none
+	lines            int        // in it
+	unsavedIncidents map[string]bool
+}
+
+// Revision grows with every change of the checks or the incidents, so what was made from them can
+// be kept until then. Read it before the data.
+func (s *Store) Revision() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.revision
+}
+
+// TargetRevision is the store's revision when the target was last checked, 0 if never. No two
+// checks share one, also when a target is forgotten and comes back.
+func (s *Store) TargetRevision(id string) uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if sr := s.series[id]; sr != nil {
+		return sr.revision
+	}
+	return 0
 }
 
 // New returns an empty store.
 func New() *Store {
-	return &Store{series: map[string]*Series{}, trackers: map[string]incident.State{}}
+	return &Store{series: map[string]*Series{}, trackers: map[string]incident.State{}, unsavedIncidents: map[string]bool{}}
 }
 
 // SetTracker keeps a target's incident tracker state.
@@ -113,19 +143,18 @@ func (s *Store) Record(r check.Result) {
 	if sr.Last != nil && r.At.Before(sr.Last.At) {
 		return // older than what we have: a clock jump; ignore it
 	}
+	s.revision++
+	sr.revision = s.revision
 	last := r
 	sr.Last = &last
 	ms := float64(r.Latency) / float64(time.Millisecond)
-	sr.Recent = append(sr.Recent, Point{At: r.At, Status: r.Status, LatencyMs: ms})
-	if len(sr.Recent) > RecentChecks {
-		sr.Recent = slices.Clone(sr.Recent[len(sr.Recent)-RecentChecks:])
-	}
+	sr.addRecent(Point{At: r.At, Status: r.Status, LatencyMs: ms})
 	start := r.At.UTC().Truncate(time.Hour).Unix()
-	if n := len(sr.Hours); n == 0 || sr.Hours[n-1].Start != start {
-		sr.Hours = append(sr.Hours, Hour{Start: start})
-		sr.dropLatencies(r.At.Add(-LatencyRetention).Unix())
+	h := sr.hour(start)
+	if sr.unsaved == 0 {
+		sr.unsavedFrom = start
 	}
-	h := &sr.Hours[len(sr.Hours)-1]
+	sr.unsaved++
 	switch r.Status {
 	case check.Maintenance:
 		h.Maintenance++
@@ -144,7 +173,28 @@ func (s *Store) Record(r check.Result) {
 		}
 		h.Latencies.add(ms)
 	}
-	cutoff := r.At.Add(-Retention).Unix()
+	sr.prune()
+}
+
+func (sr *Series) addRecent(points ...Point) {
+	sr.Recent = append(sr.Recent, points...)
+	if len(sr.Recent) > RecentChecks {
+		sr.Recent = slices.Clone(sr.Recent[len(sr.Recent)-RecentChecks:])
+	}
+}
+
+// hour is the totals of the hour that starts at start, the latest one or a new one after it.
+func (sr *Series) hour(start int64) *Hour {
+	if n := len(sr.Hours); n == 0 || sr.Hours[n-1].Start != start {
+		sr.Hours = append(sr.Hours, Hour{Start: start})
+		sr.dropLatencies(time.Unix(start, 0).Add(-LatencyRetention).Unix())
+	}
+	return &sr.Hours[len(sr.Hours)-1]
+}
+
+// prune forgets the hours that ended before the retention.
+func (sr *Series) prune() {
+	cutoff := sr.Last.At.Add(-Retention).Unix()
 	drop := 0
 	for drop < len(sr.Hours) && sr.Hours[drop].Start+3600 <= cutoff {
 		drop++
@@ -248,6 +298,12 @@ func (s *Store) Days(id string, n int, now time.Time) []Day {
 func (s *Store) SaveIncident(inc incident.Incident) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.revision++
+	s.unsavedIncidents[inc.ID] = true
+	s.saveIncident(inc)
+}
+
+func (s *Store) saveIncident(inc incident.Incident) {
 	if i := slices.IndexFunc(s.incidents, func(x incident.Incident) bool { return x.ID == inc.ID }); i >= 0 {
 		s.incidents[i] = inc
 		return
@@ -285,6 +341,8 @@ func (s *Store) OpenIncident(id string) (incident.Incident, bool) {
 func (s *Store) Forget(keep []string, now time.Time) []incident.Incident {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.revision++
+	s.journal = "" // it only adds
 	for id := range s.series {
 		if !slices.Contains(keep, id) {
 			delete(s.series, id)
@@ -316,17 +374,38 @@ type file struct {
 	Incidents []incident.Incident       `json:"incidents"`
 	Trackers  map[string]incident.State `json:"trackers,omitempty"`
 	Announced []notify.Window           `json:"announced,omitempty"`
+	// Journal is the ID of the journal that belongs to this file (see SaveChanges).
+	Journal string `json:"journal,omitempty"`
 }
 
 // Save writes the store to path: to a temporary file first, then renamed, so a crash while
-// writing leaves the old file.
+// writing leaves the old file. Then path alone has everything: no journal is left.
 func (s *Store) Save(path string) error {
-	s.mu.RLock()
-	data, err := json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers, Announced: s.announced})
-	s.mu.RUnlock()
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	return s.save(path, "")
+}
+
+// save writes the whole store as the start of a journal. Hold saving.
+func (s *Store) save(path, journal string) error {
+	s.mu.Lock()
+	data, err := json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers, Announced: s.announced, Journal: journal})
+	s.saved(journal, 0)
+	s.mu.Unlock()
+	if err == nil {
+		err = replaceFile(path, data)
+	}
 	if err != nil {
+		s.mu.Lock()
+		s.journal = ""
+		s.mu.Unlock()
 		return err
 	}
+	_ = os.Remove(JournalPath(path)) // of the file before; if it stays, it isn't used
+	return nil
+}
+
+func replaceFile(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
@@ -376,6 +455,15 @@ func Load(path string) (*Store, error) {
 	}
 	s.incidents = f.Incidents
 	s.announced = f.Announced
+	if f.Journal != "" {
+		if err := s.replay(JournalPath(path), f.Journal); err != nil {
+			return nil, err
+		}
+	}
+	for _, sr := range s.series {
+		s.revision++
+		sr.revision = s.revision
+	}
 	s.clean()
 	return s, nil
 }

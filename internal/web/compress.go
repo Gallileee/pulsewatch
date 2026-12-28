@@ -1,8 +1,8 @@
 package web
 
 import (
+	"bytes"
 	"compress/gzip"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,21 +19,15 @@ var gzipWriters = sync.Pool{New: func() any {
 	return w
 }}
 
-// compressed is where to write the answer's body: gzipped if the client takes that. Set the other
-// headers first, and call done after the last write.
-func compressed(w http.ResponseWriter, r *http.Request) (body io.Writer, done func()) {
-	w.Header().Add("Vary", "Accept-Encoding")
-	if !acceptsGzip(r) {
-		return w, func() {}
-	}
-	w.Header().Set("Content-Encoding", "gzip")
+func gzipped(body []byte) []byte {
+	var out bytes.Buffer
 	gz := gzipWriters.Get().(*gzip.Writer)
-	gz.Reset(w)
-	return gz, func() {
-		_ = gz.Close() // an error means the client has gone
-		gz.Reset(nil)
-		gzipWriters.Put(gz)
-	}
+	defer gzipWriters.Put(gz)
+	gz.Reset(&out)
+	_, _ = gz.Write(body) // writing to memory doesn't fail
+	_ = gz.Close()
+	gz.Reset(nil)
+	return out.Bytes()
 }
 
 func acceptsGzip(r *http.Request) bool {

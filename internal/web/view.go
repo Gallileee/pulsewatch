@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"fmt"
+	"html/template"
 	"math"
 	"slices"
 	"strings"
@@ -33,6 +34,10 @@ type Page struct {
 	Generated time.Time      `json:"generated"`
 	// Static: written as files (no server for live updates, the JSON or the metrics).
 	Static bool `json:"-"`
+	// Version names this state of the cards, for asking later for only those that changed.
+	Version string `json:"-"`
+	// Cards are the targets as HTML.
+	Cards []template.HTML `json:"-"`
 }
 
 // Overall is the banner at the top.
@@ -41,7 +46,8 @@ type Overall struct {
 	Text   string `json:"text"`
 }
 
-// TargetView is one target's card.
+// TargetView is one target's card. It's comparable: equal views (with the same History, not just
+// equal numbers) make the same card.
 type TargetView struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
@@ -54,10 +60,15 @@ type TargetView struct {
 	MaintenanceEnd time.Time `json:"maintenance_end,omitzero"`
 	LastChecked    time.Time `json:"last_checked,omitzero"`
 	LatencyMs      float64   `json:"latency_ms"`
-	Uptime24h      float64   `json:"uptime_24h"` // a share; -1 with no data
-	Uptime7d       float64   `json:"uptime_7d"`
-	Uptime90d      float64   `json:"uptime_90d"`
-	Days           []DayView `json:"days"`
+	*History
+}
+
+// History is the part of a card made from all of the target's checks, not only from the last one.
+type History struct {
+	Uptime24h float64   `json:"uptime_24h"` // a share; -1 with no data
+	Uptime7d  float64   `json:"uptime_7d"`
+	Uptime90d float64   `json:"uptime_90d"`
+	Days      []DayView `json:"days"`
 	// Response is the last week's response times; without a good check there are none.
 	Response *ResponseView `json:"response_7d,omitempty"`
 	// Spark is the SVG path of the recent latencies, Spark max their highest (ms). It's shown
@@ -116,6 +127,10 @@ func (h HistoryEntry) start() time.Time {
 
 // Build makes the page from the targets' history and the maintenance windows.
 func Build(title string, targets []config.Target, windows []config.Maintenance, st *store.Store, now time.Time) Page {
+	return build(title, targets, windows, st, now, func(id string) *History { return historyOf(st, id, now) })
+}
+
+func build(title string, targets []config.Target, windows []config.Maintenance, st *store.Store, now time.Time, history func(id string) *History) Page {
 	p := Page{Title: title, Generated: now}
 	p.Maintenance, p.PastMaintenance = maintenanceViews(windows, targets, now)
 	counts := map[string]int{}
@@ -135,15 +150,7 @@ func Build(title string, targets []config.Target, windows []config.Maintenance, 
 			v.Status, v.StatusText = string(check.Down), statusText(check.Down)
 		}
 		counts[v.Status]++
-		v.Uptime24h, _ = st.Uptime(t.ID, 24*time.Hour, now)
-		v.Uptime7d, _ = st.Uptime(t.ID, 7*24*time.Hour, now)
-		v.Uptime90d, _ = st.Uptime(t.ID, DaysShown*24*time.Hour, now)
-		for _, d := range st.Days(t.ID, DaysShown, now) {
-			v.Days = append(v.Days, dayView(d))
-		}
-		v.Response = responseView(st, t.ID, now)
-		v.Recent = st.Recent(t.ID)
-		v.Spark, v.SparkMax = sparkline(v.Recent, 240, 40)
+		v.History = history(t.ID)
 		p.Targets = append(p.Targets, v)
 	}
 	p.Overall = overall(counts, len(targets))
@@ -158,6 +165,22 @@ func Build(title string, targets []config.Target, windows []config.Maintenance, 
 	}
 	slices.SortStableFunc(p.History, func(a, b HistoryEntry) int { return b.start().Compare(a.start()) })
 	return p
+}
+
+// historyOf changes only with the target's checks and, as they are counted in whole hours, when a new
+// hour begins.
+func historyOf(st *store.Store, id string, now time.Time) *History {
+	h := &History{}
+	h.Uptime24h, _ = st.Uptime(id, 24*time.Hour, now)
+	h.Uptime7d, _ = st.Uptime(id, 7*24*time.Hour, now)
+	h.Uptime90d, _ = st.Uptime(id, DaysShown*24*time.Hour, now)
+	for _, d := range st.Days(id, DaysShown, now) {
+		h.Days = append(h.Days, dayView(d))
+	}
+	h.Response = responseView(st, id, now)
+	h.Recent = st.Recent(id)
+	h.Spark, h.SparkMax = sparkline(h.Recent, 240, 40)
+	return h
 }
 
 func statusText(s check.Status) string {

@@ -313,10 +313,10 @@ func TestBadges(t *testing.T) {
 		message string
 		color   string
 	}{
-		{TargetView{Status: "up", StatusText: "Operational", Uptime7d: 0.9995}, "operational · 99.95 % (7 d)", "brightgreen"},
-		{TargetView{Status: "degraded", StatusText: "Degraded", Uptime7d: 1}, "degraded · 100 % (7 d)", "yellow"},
-		{TargetView{Status: "down", StatusText: "Down", Uptime7d: 0.5}, "down · 50 % (7 d)", "red"},
-		{TargetView{Status: "unknown", StatusText: "Not checked yet", Uptime7d: -1}, "not checked yet", "lightgrey"},
+		{TargetView{Status: "up", StatusText: "Operational", History: &History{Uptime7d: 0.9995}}, "operational · 99.95 % (7 d)", "brightgreen"},
+		{TargetView{Status: "degraded", StatusText: "Degraded", History: &History{Uptime7d: 1}}, "degraded · 100 % (7 d)", "yellow"},
+		{TargetView{Status: "down", StatusText: "Down", History: &History{Uptime7d: 0.5}}, "down · 50 % (7 d)", "red"},
+		{TargetView{Status: "unknown", StatusText: "Not checked yet", History: &History{Uptime7d: -1}}, "not checked yet", "lightgrey"},
 	} {
 		b := BadgeFor(c.view)
 		if b.Message != c.message || b.Color != c.color || b.SchemaVersion != 1 || b.Label != "status" || b.CacheSeconds != 300 {

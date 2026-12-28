@@ -96,7 +96,7 @@ func TestMaintenanceDayAndOverall(t *testing.T) {
 	if got := overall(map[string]int{"maintenance": 1, "degraded": 1}, 2); got.Status != "maintenance" {
 		t.Errorf("%+v", got)
 	}
-	if b := BadgeFor(TargetView{Status: "maintenance", StatusText: "Under maintenance", Uptime7d: 1}); b.Color != "blue" ||
+	if b := BadgeFor(TargetView{Status: "maintenance", StatusText: "Under maintenance", History: &History{Uptime7d: 1}}); b.Color != "blue" ||
 		b.Message != "under maintenance · 100 % (7 d)" {
 		t.Errorf("badge %+v", b)
 	}

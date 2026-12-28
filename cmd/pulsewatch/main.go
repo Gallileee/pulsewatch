@@ -153,6 +153,7 @@ func run() error {
 			if err := os.Rename(cfg.DataFile, aside); err != nil {
 				return fmt.Errorf("moving the unreadable history aside: %w", err)
 			}
+			_ = os.Rename(store.JournalPath(cfg.DataFile), store.JournalPath(aside)) // if there is one
 		}
 	}
 	if *demoMode {
@@ -296,7 +297,7 @@ func saveLoop(ctx context.Context, st *store.Store, path string, log *slog.Logge
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := st.Save(path); err != nil {
+			if err := st.SaveChanges(path); err != nil {
 				log.Error("saving the history", "error", err)
 			}
 		}
