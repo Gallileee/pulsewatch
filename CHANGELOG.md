@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Conditions in `expect_json`:** a value can be a limit (`queue.waiting: {at_most: 500}`, also
+  `at_least`), one of a list (`mode: {one_of: [normal, read-only]}`) or a recent time
+  (`last_backup: {newer_than: 26h}`), so a nightly job that stopped running turns its target red.
+  What the page says is as before; the log says whether the value was over or under its limit,
+  too old, in the future, or not a number or a time. Plain values work as they did.
 - **An open page fetches only the cards that changed.** After each check it used to get the whole live
   part again: with 100 targets and 90 days of history 127 kB, now 3 kB, and the browser keeps the
   other cards as they are.

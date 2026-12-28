@@ -66,9 +66,12 @@ targets:
   # A health endpoint that answers JSON, and a port that isn't HTTP:
   # - name: Accounts API
   #   url: https://accounts.example.com/health
-  #   expect_json:                  # path: value (text, number, true, false or null)
+  #   expect_json:                  # path: value (text, number, true, false or null) or conditions
   #     status: ok
   #     checks.database.ok: true
+  #     queue.waiting: {at_most: 500}      # also at_least; both include the limit
+  #     mode: {one_of: [normal, read-only]}
+  #     last_backup: {newer_than: 26h}     # an RFC 3339 or Unix time: the nightly job still runs
   # - name: Database
   #   type: tcp
   #   host: db.example.com:5432

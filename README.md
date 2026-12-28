@@ -36,7 +36,12 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   - **JSON:** with `expect_json` the answer must be JSON (up to 1 MB) with the values you list, so
     a health endpoint that answers `200` with `"status": "degraded"` counts as down. A path
     has dots between names and array indexes (`checks.0.ok`); the type must match too: `"1"`
-    isn't `1`.
+    isn't `1`. Instead of a value it can have conditions, which must all hold: `at_least` and
+    `at_most` for a number (the limits included), `one_of` for a list of values, and
+    `newer_than` for a time. The last one catches what no error reports: a nightly backup that
+    stopped running. The time is RFC 3339 with a zone, or Unix time in seconds or milliseconds;
+    one more than 5 minutes ahead of Pulsewatch's clock is down too, since a wrong clock would
+    hide a dead job.
   - **TLS:** make a handshake and verify the certificate. A certificate that doesn't verify
     (expired, wrong name, unknown issuer) means down. One that expires within `warn_days`
     (14 by default) is degraded.
@@ -107,7 +112,7 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   are limited to a list of known forms: an HTTP status, `EOF`, `timed out after 10s`, `dial:
   connect: connection refused`, `no such host`, `certificate: signed by an unknown authority`,
   `a JSON value isn't as expected`, how many addresses a name resolves to. URLs (with their tokens and passwords), redirect
-  addresses, host names, IP addresses, certificate names, `expect_body` texts, `expect_json` paths and values, and what a server
+  addresses, host names, IP addresses, certificate names, `expect_body` texts, `expect_json` paths, values and limits, and what a server
   answered are left out; an error of any other form is just `request failed`. The log of a
   running Pulsewatch adds a `detail` with the host, address, certificate name or JSON path when that is
   what failed, but never a URL, an expected text or an answer. `-once` logs no details, since
@@ -243,6 +248,9 @@ targets:
     expect_json:                 # path: value (text, number, true, false or null)
       status: ok
       checks.database.ok: true
+      queue.waiting: {at_most: 500}            # or conditions: at_least, at_most,
+      mode: {one_of: [normal, read-only]}      # one_of,
+      last_backup: {newer_than: 26h}           # newer_than
   - name: Database
     type: tcp
     host: db.example.com:5432    # the port is required
@@ -554,7 +562,7 @@ show is on every rule, every rule links to the status page). The workflow itself
 - Response times are of good checks only: a timeout would say more about `timeout` than about the
   target. Percentiles are within 5 %. After an update from v0.10.0 or older the chart begins with
   the first checks, since older history files have only sums.
-- `expect_json` tests for equality only (no "less than"), and can't reach a key with a dot in it.
+- `expect_json` can't reach a key with a dot in it, or look for a value in every item of an array.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).
 - Email alerts are plain text, one email per incident change, sent with `AUTH PLAIN` only
   (what Gmail app passwords, Fastmail, Mailgun and most providers accept); no OAuth2 login,

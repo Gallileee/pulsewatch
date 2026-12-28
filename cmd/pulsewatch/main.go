@@ -69,6 +69,7 @@ targets:
     expect_json:
       status: ok
       checks.database.ok: true
+      last_backup: {newer_than: 26h}
   - name: Database port
     type: tcp
     host: ${PULSEWATCH_DEMO_HOST}

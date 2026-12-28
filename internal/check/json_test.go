@@ -31,7 +31,7 @@ func TestJSONValues(t *testing.T) {
 		{"checks.0.up", true, true}, {"checks.1.up", true, false}, {"checks.-1.up", true, false}, {"checks.x", true, false},
 		{"nested.a.b", "c", true}, {"nested.a", "c", false}, {"nested.a.b.c", "c", false}, {"huge", 1, false},
 	} {
-		problem := jsonProblem([]byte(body), map[string]config.JSONValue{c.path: {Value: c.want}})
+		problem := jsonProblem([]byte(body), map[string]config.JSONValue{c.path: {Value: c.want}}, now)
 		if (problem == "") != c.match {
 			t.Errorf("%s = %#v: %q, want a match: %v", c.path, c.want, problem, c.match)
 		}
@@ -127,7 +127,7 @@ func TestJSONNumbersAreComparedExactly(t *testing.T) {
 		{"1e3", 1000, true}, {"1000", json.Number("1e+3"), true}, {"12.50", json.Number("12.5"), true}, {"0.05", json.Number(".05"), true},
 		{"100", 1, false}, {"1e999999999", 1, false}, {"1e99999999999999999999", 1, false}, {"1e-999999999", 0, false},
 	} {
-		problem := jsonProblem([]byte(`{"n":`+c.got+`}`), map[string]config.JSONValue{"n": {Value: c.want}})
+		problem := jsonProblem([]byte(`{"n":`+c.got+`}`), map[string]config.JSONValue{"n": {Value: c.want}}, now)
 		if (problem == "") != c.match {
 			t.Errorf("%s = %v: %q, want a match: %v", c.got, c.want, problem, c.match)
 		}
