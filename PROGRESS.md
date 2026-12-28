@@ -1,5 +1,17 @@
 # Progress log
 
+## 2026-12-28: work once per change instead of per visitor and per minute
+
+- `internal/web/answers.go` keeps the cards (by the target's store revision and the hour) and the last
+  answers (by config, store revision and second). `/partials/live?since=<version>` sends marks instead of
+  the cards the page has. A reload starts a new era, so no version from before it is known.
+- `internal/store/journal.go`: `SaveChanges` adds a line per save to a journal that the history file
+  names, and writes the whole file every 60 saves, after an error and after `Forget`.
+- Measured with a check every 5 minutes for 90 days, 10 / 100 targets: the page for 50 visitors after a
+  check 331 -> 5 ms / 5.3 s -> 14 ms; one refresh 14.6 -> 3.1 kB / 127 -> 3.3 kB; bytes written per save, the
+  hourly whole file included, 1.97 MB -> 35 kB / 19.6 MB -> 353 kB.
+- Left as it is: loading at the start (13 / 150 ms), one check's bookkeeping (2 us), making the JSON.
+
 ## 2026-12-27: compressed live page
 
 - `internal/web/compress.go` gzips `/`, `/partials/live` and `/api/status` (level 5, pooled writers).

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **An open page fetches only the cards that changed.** After each check it used to get the whole live
+  part again: with 100 targets and 90 days of history 127 kB, now 3 kB, and the browser keeps the
+  other cards as they are.
+- **The status page is made once, not once per visitor.** A target's card is made again only after a
+  check of that target (or in a new hour), and everybody who asks within the same second gets the same
+  answer. With 100 targets, 50 open pages took the server 5 s of work after every check, now 14 ms.
+- **Saving writes only what changed.** The whole history (2 MB for 10 targets) was written every
+  minute; now it's written about once an hour and on shutdown, and in between a few kB are added to
+  `<data_file>.journal`. After a normal stop there is only the history file, as before. To go back to an
+  older version, stop Pulsewatch normally first: it doesn't read the journal.
 - **The status page and its JSON are sent gzipped** to clients that accept it. An open page fetches
   its live part again after the checks, at most once a second: with ten targets and 90 days of history
   that is 14 kB each time instead of 182 kB, for 0.5-2 ms more work on the server.
