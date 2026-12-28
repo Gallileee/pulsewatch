@@ -1,6 +1,9 @@
 package raft
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // elected makes "a" the leader of five, from a saved state.
 func elected(t *testing.T, hard HardState, entries []Entry) *Node {
@@ -80,5 +83,83 @@ func TestTheLeaderForgetsWhatANodeWithoutItsDiskHad(t *testing.T) {
 	n.Step(Message{Type: AppendAnswer, From: "c", To: "a", Term: 4, Index: 3})
 	if n.Commit() != 0 {
 		t.Errorf("committed up to %d", n.Commit())
+	}
+}
+
+// The leader a is suspended (a VM that is paused or moved). b and c elect b and commit an entry. c then
+// loses its disk and restarts while b can't reach it, and a wakes up, still thinking that it leads.
+func TestAWipedNodeBelievesAnOldLeader(t *testing.T) {
+	ids := []string{"a", "b", "c"}
+	nodes := map[string]*Node{}
+	mk := func(id string, k int) *Node {
+		n, err := New(Config{ID: id, Nodes: ids, ElectionTicks: 20, HeartbeatTicks: 3, Random: func(int) int { return k }}, HardState{}, Snapshot{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for i, id := range ids {
+		nodes[id] = mk(id, i*5)
+	}
+	off := map[string]bool{} // no messages, no ticks
+	committed := map[uint64]map[string]string{}
+	round := func() {
+		for _, id := range ids {
+			if !off[id] {
+				nodes[id].Tick()
+			}
+		}
+		for busy := true; busy; {
+			busy = false
+			for _, id := range ids {
+				r := nodes[id].Ready()
+				for _, e := range r.Committed {
+					if committed[e.Index] == nil {
+						committed[e.Index] = map[string]string{}
+					}
+					committed[e.Index][fmt.Sprintf("term %d %q", e.Term, e.Data)] += id
+				}
+				for _, m := range r.Messages {
+					if !off[m.From] && !off[m.To] {
+						busy = true
+						nodes[m.To].Step(m)
+					}
+				}
+			}
+		}
+	}
+	for nodes["a"].Role() != Leader {
+		round()
+	}
+	for range 5 {
+		round()
+	}
+	off["a"] = true
+	for nodes["b"].Role() != Leader && nodes["c"].Role() != Leader {
+		round()
+	}
+	if nodes["b"].Role() != Leader {
+		t.Fatal("c leads")
+	}
+	_, _ = nodes["b"].Propose([]byte("the outage of web"))
+	for range 5 {
+		round()
+	}
+	nodes["c"] = mk("c", 10) // its disk is gone
+	off["a"], off["b"] = false, true
+	resumed := 0
+	for range 19 { // less than ElectionTicks: a hasn't counted yet who is there
+		round()
+		resumed++
+	}
+	t.Logf("a: %s term %d; c: joining %v, commit %d", nodes["a"].Role(), nodes["a"].Term(), nodes["c"].Joining(), nodes["c"].Commit())
+	_, _ = nodes["a"].Propose([]byte("web is up"))
+	for range 100 {
+		round()
+	}
+	for i, m := range committed {
+		if len(m) > 1 {
+			t.Errorf("entry %d was committed as two different things: %v", i, m)
+		}
 	}
 }

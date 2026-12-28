@@ -21,6 +21,7 @@ type disk struct {
 	hard    HardState
 	snap    Snapshot
 	entries []Entry
+	commit  uint64 // as known at some save
 }
 
 type simNode struct {
@@ -30,6 +31,7 @@ type simNode struct {
 	applied []string // the state: every proposal applied, in order
 	index   uint64
 	slow    int // it ticks only every slow-th time
+	asleep  int // until then it does nothing, and doesn't know it
 }
 
 type packet struct {
@@ -43,6 +45,7 @@ type sim struct {
 	net    []packet
 	now    int
 	split  map[string]int
+	deaf   map[string]bool // by "from to": a cut in one direction only
 	faults bool
 	// How bad it is: one in so many steps, messages or saves.
 	splits, crashes, drops, late, wipes int
@@ -55,7 +58,7 @@ type sim struct {
 }
 
 func newSim(seed int64, size int) *sim {
-	s := &sim{r: rand.New(rand.NewSource(seed)), split: map[string]int{}, committed: map[uint64]string{}, leaders: map[uint64]string{}, faults: true}
+	s := &sim{r: rand.New(rand.NewSource(seed)), split: map[string]int{}, deaf: map[string]bool{}, committed: map[uint64]string{}, leaders: map[uint64]string{}, faults: true}
 	// Every seed has a weather of its own, from a fair day to a disaster.
 	pick := func(of ...int) int { return of[s.r.Intn(len(of))] }
 	s.splits, s.crashes, s.drops, s.late, s.wipes = pick(400, 100, 40), pick(400, 100, 40), pick(20, 8, 3), pick(20, 5), pick(300, 100)
@@ -74,7 +77,7 @@ func (s *sim) start(n *simNode) {
 	for _, other := range s.nodes {
 		ids = append(ids, other.id)
 	}
-	node, err := New(Config{ID: n.id, Nodes: ids, ElectionTicks: 10, HeartbeatTicks: 2, MaxBatch: s.batch, Random: s.r.Intn}, n.disk.hard, n.disk.snap, n.disk.entries)
+	node, err := New(Config{ID: n.id, Nodes: ids, ElectionTicks: 10, HeartbeatTicks: 2, MaxBatch: s.batch, Commit: n.disk.commit, Random: s.r.Intn}, n.disk.hard, n.disk.snap, n.disk.entries)
 	if err != nil {
 		panic(err)
 	}
@@ -118,6 +121,9 @@ func (s *sim) work(n *simNode) error {
 	if len(ready.Entries) > 0 {
 		keep := ready.Entries[0].Index - n.disk.snap.Index - 1
 		n.disk.entries = append(n.disk.entries[:keep:keep], ready.Entries...)
+	}
+	if ready.HardState != nil || len(ready.Entries) > 0 {
+		n.disk.commit = n.node.Commit()
 	}
 	if crash == 2 {
 		s.crash(n)
@@ -206,9 +212,12 @@ func (s *sim) check() error {
 		} else if !ok {
 			s.leaders[term] = n.id
 			s.stats.elections++
-			// A new leader has everything that was ever committed.
+			// A new leader has everything that was committed in earlier terms. (It may be new here and old for
+			// the others, when the votes were on their way for long.)
 			for index, what := range s.committed {
-				if index <= n.node.snap.Index {
+				var of uint64
+				_, _ = fmt.Sscanf(what, "%d:", &of)
+				if index <= n.node.snap.Index || of >= term {
 					continue
 				}
 				if index > n.node.last() {
@@ -229,7 +238,14 @@ func (s *sim) step() error {
 	if s.faults {
 		if s.r.Intn(s.splits) == 0 {
 			clear(s.split)
-			switch s.r.Intn(3) {
+			clear(s.deaf)
+			switch s.r.Intn(4) {
+			case 2:
+				for _, a := range s.nodes {
+					for _, b := range s.nodes {
+						s.deaf[a.id+" "+b.id] = s.r.Intn(3) == 0
+					}
+				}
 			case 0:
 				for _, n := range s.nodes {
 					s.split[n.id] = s.r.Intn(2)
@@ -252,6 +268,12 @@ func (s *sim) step() error {
 		}
 	}
 	for _, n := range s.nodes {
+		if s.faults && s.r.Intn(s.splits*5) == 0 {
+			n.asleep = s.now + s.r.Intn(80)
+		}
+		if s.now < n.asleep {
+			continue
+		}
 		if n.node == nil {
 			if !s.faults || s.r.Intn(30) == 0 {
 				s.start(n)
@@ -275,7 +297,7 @@ func (s *sim) step() error {
 	s.net = nil
 	s.r.Shuffle(len(due), func(i, j int) { due[i], due[j] = due[j], due[i] })
 	for _, p := range due {
-		if p.at > s.now {
+		if p.at > s.now || (s.now < s.nodeOf(p).asleep && s.now%2 == 0) {
 			later = append(later, p)
 			continue
 		}
@@ -284,7 +306,7 @@ func (s *sim) step() error {
 			return err
 		}
 		to := s.node(m.To)
-		if to.node == nil || s.split[m.From] != s.split[m.To] {
+		if to.node == nil || s.now < to.asleep || s.split[m.From] != s.split[m.To] || s.deaf[m.From+" "+m.To] {
 			continue
 		}
 		to.node.Step(m)
@@ -297,6 +319,12 @@ func (s *sim) step() error {
 	}
 	s.net = append(s.net, later...)
 	return s.check()
+}
+
+func (s *sim) nodeOf(p packet) *simNode {
+	var m Message
+	_ = json.Unmarshal(p.m, &m)
+	return s.node(m.To)
 }
 
 func (s *sim) healthyWithout(gone *simNode) bool {
@@ -317,6 +345,7 @@ func (s *sim) run() error {
 	// The network heals and everyone is back: they agree and go on.
 	s.faults = false
 	clear(s.split)
+	clear(s.deaf)
 	before := s.proposed
 	for range 400 {
 		if err := s.step(); err != nil {

@@ -11,7 +11,9 @@
 //
 // A node without saved state may be new, or may have lost its disk and with it entries it had
 // confirmed: with its vote, a node that lacks them could win. So it doesn't vote until a leader has
-// brought it up to date, or until every other node says its log is empty too (the first start).
+// brought it up to date, or until every other node says its log is empty too (the first start). And that
+// has to be the leader a majority still follows without counting this node: one that slept through an
+// election doesn't know what was committed since.
 package raft
 
 import (
@@ -73,7 +75,11 @@ type Message struct {
 	Commit  uint64  `json:"commit,omitempty"`
 	Reject  bool    `json:"reject,omitempty"`
 	// Joining: the sender doesn't have what it confirmed before, if it did.
-	Joining  bool      `json:"joining,omitempty"`
+	Joining bool `json:"joining,omitempty"`
+	// Round counts the leader's broadcasts; an answer has that of the message it answers.
+	Round uint64 `json:"round,omitempty"`
+	// Sure, to a joining node: since it asked, a majority without it has followed this leader.
+	Sure     bool      `json:"sure,omitempty"`
 	Snapshot *Snapshot `json:"snapshot,omitempty"`
 }
 
@@ -116,6 +122,9 @@ type Config struct {
 	HeartbeatTicks int
 	// MaxBatch is how many entries go in one message (0: 256).
 	MaxBatch int
+	// Commit is an index that was known to be committed before the start, or 0: the node needs no leader
+	// to apply that much.
+	Commit uint64
 	// Random gives a number from 0 to n-1, so elections don't start at the same time for ever.
 	Random func(n int) int
 }
@@ -127,6 +136,8 @@ type progress struct {
 	match uint64 // the last entry known to be there
 	next  uint64 // the next one to send
 	heard bool   // since the last count of who is there
+	round uint64 // the latest broadcast it answered
+	asked uint64 // while it is joining: the first broadcast after the leader learned of it
 }
 
 // Node is one member. It isn't safe for concurrent use.
@@ -145,6 +156,8 @@ type Node struct {
 
 	elapsed, timeout int // ticks since the leader was heard, and until an election
 	beat             int // ticks since the last heartbeat
+	round            uint64
+	proposed         bool // since the last Ready, which sends it all at once
 
 	empty map[string]bool // while joining: who said that its log is empty
 
@@ -167,7 +180,8 @@ func New(cfg Config, hard HardState, snap Snapshot, entries []Entry) (*Node, err
 			return nil, fmt.Errorf("the log has entry %d where %d should be", e.Index, snap.Index+uint64(i)+1)
 		}
 	}
-	n := &Node{cfg: cfg, role: Follower, hard: hard, savedHard: hard, snap: snap, log: slices.Clone(entries), commit: snap.Index, applied: snap.Index}
+	n := &Node{cfg: cfg, role: Follower, hard: hard, savedHard: hard, snap: snap, log: slices.Clone(entries), applied: snap.Index}
+	n.commit = max(snap.Index, min(cfg.Commit, n.last()))
 	n.resetTimeout()
 	if !hard.Joined {
 		n.empty = map[string]bool{}
@@ -198,6 +212,13 @@ func (n *Node) Term() uint64 { return n.hard.Term }
 
 // Leader is the leader of this term as far as the node knows, or "".
 func (n *Node) Leader() string { return n.lead }
+
+// StepDown is for a leader that slept: the others may have another one by now.
+func (n *Node) StepDown() {
+	if n.role == Leader {
+		n.follow(n.hard.Term, "")
+	}
+}
 
 // Leads is true on a leader that knows all that was committed before its term. Until then it may lack
 // the last of what the leader before it did, and must not act on what it has.
@@ -258,7 +279,7 @@ func (n *Node) Propose(data []byte) (uint64, error) {
 		return 0, ErrNotLeader
 	}
 	n.append(data)
-	n.broadcast()
+	n.proposed = true
 	return n.last(), nil
 }
 
@@ -367,6 +388,8 @@ func (n *Node) follow(term uint64, leader string) {
 }
 
 func (n *Node) broadcast() {
+	n.round++
+	n.proposed = false
 	for _, id := range n.cfg.Nodes {
 		if id != n.cfg.ID {
 			n.sendLog(id)
@@ -378,15 +401,27 @@ func (n *Node) broadcast() {
 func (n *Node) sendLog(id string) {
 	p := n.peers[id]
 	before, ok := n.term(p.next - 1)
+	sure := p.asked > 0 && n.Leads() && n.followed(p.asked)
 	if !ok { // compacted away
 		snap := n.snap
-		n.send(Message{Type: Install, To: id, Snapshot: &snap, Commit: n.commit})
+		n.send(Message{Type: Install, To: id, Snapshot: &snap, Commit: n.commit, Round: n.round, Sure: sure})
 		// A big snapshot takes a while. Until it is there, the node should hear that there is a leader,
 		// and its answer (that this doesn't match) says that it is there.
-		n.send(Message{Type: Append, To: id, Index: n.snap.Index, LogTerm: n.snap.Term, Commit: n.commit})
+		n.send(Message{Type: Append, To: id, Index: n.snap.Index, LogTerm: n.snap.Term, Commit: n.commit, Round: n.round})
 		return
 	}
-	n.send(Message{Type: Append, To: id, Index: p.next - 1, LogTerm: before, Entries: n.from(p.next, n.cfg.MaxBatch), Commit: n.commit})
+	n.send(Message{Type: Append, To: id, Index: p.next - 1, LogTerm: before, Entries: n.from(p.next, n.cfg.MaxBatch), Commit: n.commit, Round: n.round, Sure: sure})
+}
+
+// followed is whether a majority, joining nodes not counted, answered a broadcast from round on.
+func (n *Node) followed(round uint64) bool {
+	count := 1
+	for _, p := range n.peers {
+		if p.asked == 0 && p.round >= round {
+			count++
+		}
+	}
+	return count >= n.majority()
 }
 
 // Step takes a message.
@@ -445,7 +480,7 @@ func (n *Node) Step(m Message) {
 			n.accept(m)
 		} else if m.Snapshot != nil {
 			n.install(*m.Snapshot)
-			n.send(Message{Type: AppendAnswer, To: m.From, Index: n.commit})
+			n.send(Message{Type: AppendAnswer, To: m.From, Index: n.commit, Joining: n.Joining(), Round: m.Round})
 			n.caughtUp(m)
 		}
 	case AppendAnswer:
@@ -493,7 +528,8 @@ func (n *Node) vote(m Message) {
 // accept takes entries from the leader if they join up with the log.
 func (n *Node) accept(m Message) {
 	if m.Index < n.commit { // late or repeated; what is committed matches
-		n.send(Message{Type: AppendAnswer, To: m.From, Index: n.commit})
+		n.send(Message{Type: AppendAnswer, To: m.From, Index: n.commit, Joining: n.Joining(), Round: m.Round})
+		n.caughtUp(m)
 		return
 	}
 	if term, ok := n.term(m.Index); !ok || term != m.LogTerm {
@@ -505,7 +541,7 @@ func (n *Node) accept(m Message) {
 			}
 			hint--
 		}
-		n.send(Message{Type: AppendAnswer, To: m.From, Reject: true, Index: hint, Joining: n.Joining()})
+		n.send(Message{Type: AppendAnswer, To: m.From, Reject: true, Index: hint, Joining: n.Joining(), Round: m.Round})
 		return
 	}
 	for _, e := range m.Entries {
@@ -519,14 +555,14 @@ func (n *Node) accept(m Message) {
 	}
 	matched := m.Index + uint64(len(m.Entries))
 	n.commitTo(min(m.Commit, matched))
-	n.send(Message{Type: AppendAnswer, To: m.From, Index: matched})
+	n.send(Message{Type: AppendAnswer, To: m.From, Index: matched, Joining: n.Joining(), Round: m.Round})
 	n.caughtUp(m)
 }
 
 // caughtUp ends joining once the node has all that the leader knows to be committed. Its vote in this
 // term goes to the leader: it may have given it before it lost its state.
 func (n *Node) caughtUp(m Message) {
-	if n.Joining() && n.commit >= m.Commit && m.Commit > 0 {
+	if n.Joining() && m.Sure && n.commit >= m.Commit && m.Commit > 0 {
 		n.hard.Joined, n.hard.Vote = true, m.From
 	}
 }
@@ -548,6 +584,15 @@ func (n *Node) install(s Snapshot) {
 func (n *Node) answered(m Message) {
 	p := n.peers[m.From]
 	p.heard = true
+	p.round = max(p.round, m.Round)
+	if !m.Joining {
+		p.asked = 0
+	} else if p.asked == 0 {
+		p.asked = n.round + 1
+	}
+	if !m.Joining && !m.Reject && m.Index == p.match {
+		n.advance() // it counts again
+	}
 	if m.Reject {
 		if m.Joining {
 			p.match = 0 // what it had is gone
@@ -577,6 +622,11 @@ func (n *Node) answered(m Message) {
 func (n *Node) advance() {
 	matches := []uint64{n.last()}
 	for _, p := range n.peers {
+		if p.asked > 0 {
+			// It may have confirmed other entries to another leader, and forgotten it.
+			matches = append(matches, 0)
+			continue
+		}
 		matches = append(matches, p.match)
 	}
 	slices.Sort(matches)
@@ -592,6 +642,10 @@ func (n *Node) commitTo(index uint64) { n.commit = max(n.commit, min(index, n.la
 
 // Ready takes what there is to do; the caller does all of it before the next call into the node.
 func (n *Node) Ready() Ready {
+	if n.proposed && n.role == Leader {
+		n.broadcast()
+	}
+	n.proposed = false
 	r := Ready{Messages: n.out, Snapshot: n.newSnap}
 	if n.hard != n.savedHard {
 		hard := n.hard
