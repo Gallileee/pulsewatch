@@ -1,0 +1,229 @@
+package cluster
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/Gallileee/pulsewatch/internal/raft"
+)
+
+// disk keeps what a node must not forget. The log file is only appended to: each line is a checksum and
+// what changed. A snapshot is a file of its own, and starts a new log file.
+//
+//	snapshot.json   the state up to some entry
+//	log.jsonl       everything since: votes and entries
+//
+// A crash can cut the last line short; that change was never confirmed to anyone, so it is dropped.
+// Damage anywhere else would mean voting with a log that lost confirmed entries: open refuses it.
+type disk struct {
+	dir  string
+	file *os.File
+	hard raft.HardState // the last one saved, repeated at the start of every log file
+}
+
+type line struct {
+	Hard    *raft.HardState `json:"hard,omitempty"`
+	Entries []raft.Entry    `json:"entries,omitempty"`
+}
+
+type saved struct {
+	hard    raft.HardState
+	snap    raft.Snapshot
+	entries []raft.Entry
+}
+
+func (d *disk) snapshotPath() string { return filepath.Join(d.dir, "snapshot.json") }
+func (d *disk) logPath() string      { return filepath.Join(d.dir, "log.jsonl") }
+
+// openDisk reads the state in dir, which is made if it isn't there.
+func openDisk(dir string) (*disk, saved, error) {
+	var s saved
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, s, err
+	}
+	d := &disk{dir: dir}
+	data, err := os.ReadFile(d.snapshotPath())
+	switch {
+	case err == nil:
+		body, err := checked(bytes.TrimSuffix(data, []byte("\n")))
+		if err == nil {
+			err = json.Unmarshal(body, &s.snap)
+		}
+		if err != nil {
+			return nil, s, fmt.Errorf("%s: %w", d.snapshotPath(), err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, s, err
+	}
+	good, err := d.replay(&s)
+	if err != nil {
+		return nil, s, fmt.Errorf("%s: %w", d.logPath(), err)
+	}
+	d.hard = s.hard
+	if d.file, err = os.OpenFile(d.logPath(), os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+		return nil, s, err
+	}
+	// What a crash cut short goes, so the next line starts on a line of its own.
+	if err := errors.Join(d.file.Truncate(good), seekEnd(d.file), syncDir(dir)); err != nil {
+		d.file.Close()
+		return nil, s, err
+	}
+	return d, s, nil
+}
+
+func seekEnd(f *os.File) error {
+	_, err := f.Seek(0, io.SeekEnd)
+	return err
+}
+
+// replay reads the log file into s and says how much of it is whole.
+func (d *disk) replay(s *saved) (int64, error) {
+	f, err := os.Open(d.logPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var good int64
+	r := bufio.NewReader(f)
+	for n := 1; ; n++ {
+		text, err := r.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			return good, nil // no line break: cut short, or the end
+		}
+		if err != nil {
+			return 0, err
+		}
+		body, err := checked(text[:len(text)-1])
+		if err != nil {
+			if _, end := r.Peek(1); errors.Is(end, io.EOF) {
+				return good, nil // the disk may write the line break before the rest
+			}
+			return 0, fmt.Errorf("line %d: %w", n, err)
+		}
+		var l line
+		if err := json.Unmarshal(body, &l); err != nil {
+			return 0, fmt.Errorf("line %d: %w", n, err)
+		}
+		if l.Hard != nil {
+			s.hard = *l.Hard
+		}
+		if err := s.add(l.Entries); err != nil {
+			return 0, fmt.Errorf("line %d: %w", n, err)
+		}
+		good += int64(len(text))
+	}
+}
+
+// add puts entries into the log at their index, in place of what was there from the first one on.
+func (s *saved) add(entries []raft.Entry) error {
+	for _, e := range entries {
+		if e.Index <= s.snap.Index {
+			continue // a crash between the snapshot and the new log file: the old one is still there
+		}
+		at := e.Index - s.snap.Index - 1
+		if at > uint64(len(s.entries)) {
+			return fmt.Errorf("entry %d is missing", s.snap.Index+uint64(len(s.entries))+1)
+		}
+		s.entries = append(s.entries[:at], e)
+	}
+	return nil
+}
+
+func withSum(body []byte) []byte {
+	return append(fmt.Appendf(nil, "%08x ", crc32.ChecksumIEEE(body)), append(body, '\n')...)
+}
+
+func checked(text []byte) ([]byte, error) {
+	if len(text) < 9 || text[8] != ' ' {
+		return nil, errors.New("damaged")
+	}
+	sum, err := strconv.ParseUint(string(text[:8]), 16, 32)
+	if err != nil || uint32(sum) != crc32.ChecksumIEEE(text[9:]) {
+		return nil, errors.New("damaged: the checksum doesn't match")
+	}
+	return text[9:], nil
+}
+
+// save writes votes and entries and returns once they are on the disk.
+func (d *disk) save(hard *raft.HardState, entries []raft.Entry) error {
+	if hard == nil && len(entries) == 0 {
+		return nil
+	}
+	if hard != nil {
+		d.hard = *hard
+	}
+	body, err := json.Marshal(line{Hard: hard, Entries: entries})
+	if err != nil {
+		return err
+	}
+	if _, err := d.file.Write(withSum(body)); err != nil {
+		return err
+	}
+	return d.file.Sync()
+}
+
+// compact saves a snapshot and starts a log file with the entries after it.
+func (d *disk) compact(snap raft.Snapshot, rest []raft.Entry) error {
+	body, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	if err := replace(d.snapshotPath(), withSum(body)); err != nil {
+		return err
+	}
+	if body, err = json.Marshal(line{Hard: &d.hard, Entries: rest}); err != nil {
+		return err
+	}
+	// Until the new file is in place the old one is valid too: its entries up to the snapshot are skipped.
+	d.file.Close() // Windows doesn't replace an open file
+	err = replace(d.logPath(), withSum(body))
+	file, openErr := os.OpenFile(d.logPath(), os.O_RDWR, 0o600)
+	if openErr != nil {
+		return errors.Join(err, openErr)
+	}
+	d.file = file
+	return errors.Join(err, seekEnd(file))
+}
+
+func (d *disk) close() error { return d.file.Close() }
+
+// replace writes a file so that a crash leaves the old one or the new one.
+func replace(path string, data []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir makes a rename or a new file last. Windows can't, and doesn't need it.
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Sync(); err != nil && os.PathSeparator == '/' {
+		return err
+	}
+	return nil
+}
