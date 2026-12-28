@@ -141,6 +141,7 @@ type Cluster struct {
 	node      *raft.Node
 	replayed  uint64 // what is in the log up to here was applied before the start
 	applied   uint64
+	compacted uint64 // up to here at the last try
 	applying  *raft.Entry
 	alerts    int // made by the entry being applied
 	rounds    rounds
@@ -188,7 +189,7 @@ type attempt struct {
 type delivery struct {
 	busy, sent bool
 	tries      int
-	maybe      int // how often there was no answer in time: it may have taken the alert
+	maybe      bool // there was no answer in time: it may have taken the alert, a few times
 	first      time.Time
 	next       time.Time
 }
@@ -466,7 +467,12 @@ func (c *Cluster) work() error {
 			if r.HardState != nil {
 				c.disk.hard = *r.HardState
 			}
-			if err := c.disk.compact(*r.Snapshot, r.Entries, c.node.Commit()); err != nil {
+			err := c.disk.compact(*r.Snapshot, r.Entries, c.node.Commit())
+			for try := 0; err != nil && try < 20; try++ { // a backup may have the file open; without this the node can't go on
+				time.Sleep(250 * time.Millisecond)
+				err = c.disk.compact(*r.Snapshot, r.Entries, c.node.Commit())
+			}
+			if err != nil {
 				return fmt.Errorf("saving the cluster's snapshot: %w", err)
 			}
 		} else if err := c.disk.save(r.HardState, r.Entries, c.node.Commit()); err != nil {
@@ -499,7 +505,8 @@ func (c *Cluster) work() error {
 			}
 		}
 	}
-	if c.node.LogSize() > c.compact {
+	if c.node.LogSize() > c.compact && c.applied > c.compacted {
+		c.compacted = c.applied
 		state, err := c.state()
 		if err != nil {
 			return err
@@ -642,7 +649,8 @@ func nodeID(name string) string { return "node:" + name }
 // fromTimeToTime is what there is to do at every tick, most of it on the leader. Nothing new begins
 // when the node is about to stop.
 func (c *Cluster) fromTimeToTime(now time.Time, on bool) {
-	if now.Sub(c.ticked) > 40*c.timing.tick && !c.ticked.IsZero() {
+	// By the running clock or the one on the wall: the first may stand still while a machine sleeps.
+	if slept := max(now.Sub(c.ticked), now.Round(0).Sub(c.ticked.Round(0))); slept > 40*c.timing.tick && !c.ticked.IsZero() {
 		c.node.StepDown() // this process slept: the others may have another leader, who sent the alerts
 	}
 	c.ticked = now
@@ -842,7 +850,7 @@ func (c *Cluster) deliver(now time.Time) {
 				d = &delivery{first: now}
 				c.sending[key] = d
 			}
-			if d.tries > 0 && !d.busy && (now.Sub(d.first) >= c.timing.giveUp || d.maybe >= 2) {
+			if d.tries > 0 && !d.busy && (now.Sub(d.first) >= c.timing.giveUp || d.maybe) {
 				continue // logged each time; nothing more to do
 			}
 			open = true

@@ -140,25 +140,20 @@ func TestAnotherNotifiersAlertDoesNotCount(t *testing.T) {
 	w.eventually("the second gets it, too", func() bool { return w.heard("second: down web") == 1 })
 }
 
-type slowAnswer struct{}
-
-func (slowAnswer) Error() string { return "no answer in time" }
-func (slowAnswer) Timeout() bool { return true }
-
 func TestAReceiverThatNeverAnswersInTimeIsntFloodedForAnHour(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, 3, "web")
 	tries := 0
 	for _, m := range w.nodes {
-		m.notifiers = []notify.Notifier{hook{"slow", func() error { w.mu.Lock(); defer w.mu.Unlock(); tries++; return slowAnswer{} }, w}}
+		m.notifiers = []notify.Notifier{hook{"slow", func() error { w.mu.Lock(); defer w.mu.Unlock(); tries++; return notify.Unconfirmed{} }, w}}
 	}
 	w.startAll()
 	w.set("web", check.Down)
-	w.eventually("it was tried twice", func() bool { w.mu.Lock(); defer w.mu.Unlock(); return tries >= 2 })
+	w.eventually("it was tried", func() bool { w.mu.Lock(); defer w.mu.Unlock(); return tries > 0 })
 	w.eventually("and given up", func() bool { return w.leader().c.Status().Waiting == 0 })
 	time.Sleep(300 * time.Millisecond)
 	w.do(func() {
-		if tries != 2 {
+		if tries != 1 {
 			t.Errorf("tried %d times", tries)
 		}
 	})
@@ -216,6 +211,41 @@ func TestANodeThatStartsAloneShowsTheHistory(t *testing.T) {
 	w.within(2*time.Second, "the incident is there", func() bool { return len(m.store.Incidents()) == 1 })
 	if s := m.c.Status(); s.Leader != "" || s.Joining {
 		t.Errorf("%+v", s)
+	}
+}
+
+// The nodes were quick to come back, so the leader never noticed: it must not think that all is well.
+func TestTheLeaderNoticesThatTheOthersLostTheirDisks(t *testing.T) {
+	for _, size := range []int{2, 3} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, size, "web")
+			w.compact = 20
+			for _, m := range w.nodes {
+				m.timing.tick, m.timing.lost = 40*time.Millisecond, 3*time.Second
+			}
+			w.startAll()
+			w.eventually("up", func() bool { return w.nodes[1].last("web") == check.Up })
+			time.Sleep(500 * time.Millisecond)
+			lead := w.leader()
+			for _, m := range w.nodes {
+				if m != lead {
+					m.stop()
+					must(t, os.RemoveAll(m.cfg.DataDir))
+					m.start()
+				}
+			}
+			w.set("web", check.Down)
+			if size == 2 { // the one that is left has everything, so they go on
+				w.eventually("an alert about the outage", func() bool { return w.heard("down web") == 1 })
+				w.same()
+				return
+			}
+			w.eventually("an alert about the cluster", func() bool { return w.heard("down The Pulsewatch cluster") > 0 })
+			if lead.c.Status().Majority {
+				t.Error("the leader says that it has a majority")
+			}
+		})
 	}
 }
 

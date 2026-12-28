@@ -332,7 +332,7 @@ func (s *sim) healthyWithout(gone *simNode) bool {
 			return false
 		}
 	}
-	return len(s.nodes) > 2 // of two nodes, one isn't a majority
+	return len(s.nodes) > 1
 }
 
 func (s *sim) run() error {

@@ -51,7 +51,7 @@ is the status page. [examples/cluster](../examples/cluster) runs three on one ma
 - **A node that was away catches up,** also from an empty disk.
 
 An alert that no server takes is tried again for an hour, and then given up. If the server only doesn't answer in
-time, it may have taken it, so the leader tries it only once more.
+time, it may have taken it, and then the leader stops after four tries, as a single Pulsewatch does.
 
 ## Security
 
@@ -70,11 +70,14 @@ The names of the nodes are public, on the status page. Their addresses aren't.
   has it any more.
 - **A new version:** update one node after another. If a version ever changes the log's format, its notes
   say so; an older node stops rather than misread it.
-- **More or fewer nodes:** stop all, change `nodes` in every file, and start them. A new node starts empty
-  and catches up. Never replace a majority with empty nodes at once: they'd have lost the history.
+- **More or fewer nodes:** one at a time. Stop all, change `nodes` in every file, and start them. A new node
+  starts empty and catches up; wait until it shows the history before you add another.
 - **A node lost its disk:** start it with an empty `data_dir`. It gets the history from the leader and doesn't
-  vote until it has it. With two nodes, or while another one is away too, it has to wait: the missing one may
-  have what it forgot.
+  vote until it has it. While another one of three is away too, it has to wait: the missing one may have what it
+  forgot.
+- **A majority lost their disks:** the ones that are left can't tell whether they have everything, so they
+  don't go on by themselves, and send an alert after three minutes. To go on with what is left, stop all nodes,
+  copy the `data_dir` of the one with the latest history to the others, and start them.
 - **`the cluster's log: ... damaged`:** something changed the file. Move `data_dir` away and start the node
   empty, as above.
 - **Different intervals:** a target that the nodes check at different intervals gets a verdict at the longest.

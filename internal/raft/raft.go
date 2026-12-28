@@ -14,6 +14,9 @@
 // brought it up to date, or until every other node says its log is empty too (the first start). And that
 // has to be the leader a majority still follows without counting this node: one that slept through an
 // election doesn't know what was committed since.
+//
+// Two nodes are a case of their own: nothing was ever committed without both, so the one that kept its
+// disk has it all, and the other one may vote for it at once.
 package raft
 
 import (
@@ -236,6 +239,8 @@ func (n *Node) Log() []Entry { return slices.Clone(n.log) }
 // LogSize is how many entries are kept, for deciding when to Compact.
 func (n *Node) LogSize() int { return len(n.log) }
 
+func (n *Node) pair() bool { return len(n.cfg.Nodes) == 2 }
+
 func (n *Node) majority() int { return len(n.cfg.Nodes)/2 + 1 }
 
 func (n *Node) last() uint64 { return n.snap.Index + uint64(len(n.log)) }
@@ -417,7 +422,7 @@ func (n *Node) sendLog(id string) {
 func (n *Node) followed(round uint64) bool {
 	count := 1
 	for _, p := range n.peers {
-		if p.asked == 0 && p.round >= round {
+		if (p.asked == 0 || n.pair()) && p.round >= round {
 			count++
 		}
 	}
@@ -498,7 +503,7 @@ func (n *Node) vote(m Message) {
 	}
 	// Whoever hears a leader keeps it: the one asking has a problem of its own.
 	content := n.role == Leader || (n.lead != "" && n.elapsed < n.cfg.ElectionTicks)
-	if m.Term < n.hard.Term || (content && m.Term > n.hard.Term) || n.Joining() {
+	if m.Term < n.hard.Term || (content && m.Term > n.hard.Term) || (n.Joining() && !n.pair()) {
 		n.send(Message{Type: answer, To: m.From, Reject: true})
 		return
 	}
@@ -583,7 +588,7 @@ func (n *Node) install(s Snapshot) {
 // answered takes a follower's answer to Append or Install.
 func (n *Node) answered(m Message) {
 	p := n.peers[m.From]
-	p.heard = true
+	p.heard = p.heard || !m.Joining || n.pair() // a leader that nobody else can follow isn't one
 	p.round = max(p.round, m.Round)
 	if !m.Joining {
 		p.asked = 0
@@ -622,7 +627,7 @@ func (n *Node) answered(m Message) {
 func (n *Node) advance() {
 	matches := []uint64{n.last()}
 	for _, p := range n.peers {
-		if p.asked > 0 {
+		if p.asked > 0 && !n.pair() {
 			// It may have confirmed other entries to another leader, and forgotten it.
 			matches = append(matches, 0)
 			continue

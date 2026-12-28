@@ -219,6 +219,7 @@ func (p *peer) post(ctx context.Context, lane string, body []byte) error {
 		if session == "" {
 			// It will only say what its session is: no need to send it the body.
 			req.Body, req.GetBody, req.ContentLength = http.NoBody, nil, 0
+			req.Header.Set(headerSign, signature(p.secret, req.Header, 0))
 		}
 		res, err := p.client.Do(req)
 		if err != nil {
@@ -270,6 +271,9 @@ func (rc *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case !rc.nodes[from] || from == rc.self || h.Get(headerTo) != rc.self:
 		refuse(http.StatusForbidden, "not a message for this node")
 		return
+	case !hmac.Equal([]byte(signature(rc.secret, h, r.ContentLength)), []byte(h.Get(headerSign))):
+		refuse(http.StatusForbidden, "wrong signature: do the nodes have the same secret?")
+		return
 	case h.Get(headerSession) != rc.session:
 		w.Header().Set(headerSession, rc.session)
 		if r.ContentLength != 0 {
@@ -277,9 +281,6 @@ func (rc *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Error(w, "another session", http.StatusConflict)
-		return
-	case !hmac.Equal([]byte(signature(rc.secret, h, r.ContentLength)), []byte(h.Get(headerSign))):
-		refuse(http.StatusForbidden, "wrong signature: do the nodes have the same secret?")
 		return
 	case r.ContentLength > maxMessage:
 		refuse(http.StatusRequestEntityTooLarge, "too large")

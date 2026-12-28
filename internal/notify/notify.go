@@ -12,7 +12,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/config"
@@ -105,6 +107,9 @@ func webhookFromConfig(a config.Alert) *Webhook {
 // Name is how logs refer to it (never the URL: it may hold a secret).
 func (w *Webhook) Name() string { return w.Label }
 
+// Unconfirmed is an error of an alert that was sent, but the receiver didn't say in time that it took it.
+type Unconfirmed struct{ error }
+
 // errPermanent marks an error that another try won't fix.
 type errPermanent struct{ error }
 
@@ -165,8 +170,15 @@ func (w *Webhook) post(ctx context.Context, body []byte) error {
 	if client == nil {
 		client = http.DefaultClient
 	}
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(i httptrace.WroteRequestInfo) { sent.Store(i.Err == nil) },
+	}))
 	resp, err := client.Do(req)
 	if err != nil {
+		if sent.Load() && ctx.Err() != nil {
+			return Unconfirmed{errors.New("no answer in time")}
+		}
 		return errors.New("request failed") // the error would show the URL
 	}
 	defer resp.Body.Close()

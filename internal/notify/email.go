@@ -139,6 +139,9 @@ func (e *Email) send(ctx context.Context, from *mail.Address, to []*mail.Address
 		return smtpError("message", err)
 	}
 	if err := w.Close(); err != nil {
+		if ctx.Err() != nil {
+			return Unconfirmed{errors.New("message: no answer in time")}
+		}
 		return smtpError("message", err)
 	}
 	// The server has the email now; a failed goodbye doesn't mean it wasn't sent.

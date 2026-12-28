@@ -61,10 +61,8 @@ func (c *Cluster) noteAttempt(a attempt) {
 	}
 	d.busy, d.sent = false, a.err == nil
 	d.tries++
-	var slow interface{ Timeout() bool }
-	if errors.As(a.err, &slow) && slow.Timeout() {
-		d.maybe++
-	}
+	var maybe notify.Unconfirmed
+	d.maybe = d.maybe || errors.As(a.err, &maybe)
 	d.next = time.Now().Add(c.timing.retry * time.Duration(d.tries))
 	if a.err == nil {
 		c.handle(incoming{c.cfg.Node, envelope{Sent: []sent{a.sent}}})
