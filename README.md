@@ -562,7 +562,7 @@ show is on every rule, every rule links to the status page). The workflow itself
 - Response times are of good checks only: a timeout would say more about `timeout` than about the
   target. Percentiles are within 5 %. After an update from v0.10.0 or older the chart begins with
   the first checks, since older history files have only sums.
-- `expect_json` tests for equality only (no "less than"), and can't reach a key with a dot in it.
+- `expect_json` can't reach a key with a dot in it, or look for a value in every item of an array.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).
 - Email alerts are plain text, one email per incident change, sent with `AUTH PLAIN` only
   (what Gmail app passwords, Fastmail, Mailgun and most providers accept); no OAuth2 login,
