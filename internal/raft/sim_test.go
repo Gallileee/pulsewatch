@@ -52,13 +52,14 @@ type sim struct {
 	batch                               int
 	proposed                            int
 	committed                           map[uint64]string // index -> "term:data", of any node ever
+	committedIn                         map[uint64]uint64 // the term of the node that first knew it
 	history                             []string          // the proposals, in the order they were first applied
 	leaders                             map[uint64]string // term -> leader
 	stats                               struct{ elections, crashes, wipes, snapshots, commits int }
 }
 
 func newSim(seed int64, size int) *sim {
-	s := &sim{r: rand.New(rand.NewSource(seed)), split: map[string]int{}, deaf: map[string]bool{}, committed: map[uint64]string{}, leaders: map[uint64]string{}, faults: true}
+	s := &sim{r: rand.New(rand.NewSource(seed)), split: map[string]int{}, deaf: map[string]bool{}, committed: map[uint64]string{}, committedIn: map[uint64]uint64{}, leaders: map[uint64]string{}, faults: true}
 	// Every seed has a weather of its own, from a fair day to a disaster.
 	pick := func(of ...int) int { return of[s.r.Intn(len(of))] }
 	s.splits, s.crashes, s.drops, s.late, s.wipes = pick(400, 100, 40), pick(400, 100, 40), pick(20, 8, 3), pick(20, 5), pick(300, 100)
@@ -152,7 +153,7 @@ func (s *sim) work(n *simNode) error {
 		if before, ok := s.committed[e.Index]; ok && before != what {
 			return fmt.Errorf("entry %d is %q on %s and was %q elsewhere", e.Index, what, n.id, before)
 		} else if !ok {
-			s.committed[e.Index] = what
+			s.committed[e.Index], s.committedIn[e.Index] = what, n.node.Term()
 			s.stats.commits++
 		}
 		if len(e.Data) > 0 {
@@ -213,11 +214,9 @@ func (s *sim) check() error {
 			s.leaders[term] = n.id
 			s.stats.elections++
 			// A new leader has everything that was committed in earlier terms. (It may be new here and old for
-			// the others, when the votes were on their way for long.)
+			// the others, when it slept or the votes were on their way for long. Then it can't commit anything.)
 			for index, what := range s.committed {
-				var of uint64
-				_, _ = fmt.Sscanf(what, "%d:", &of)
-				if index <= n.node.snap.Index || of >= term {
+				if index <= n.node.snap.Index || s.committedIn[index] >= term {
 					continue
 				}
 				if index > n.node.last() {
