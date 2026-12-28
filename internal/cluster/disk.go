@@ -30,6 +30,8 @@ type disk struct {
 }
 
 type line struct {
+	// After is on the first line of a log file that a snapshot started: the snapshot's index.
+	After   uint64          `json:"after,omitempty"`
 	Hard    *raft.HardState `json:"hard,omitempty"`
 	Entries []raft.Entry    `json:"entries,omitempty"`
 }
@@ -38,6 +40,8 @@ type saved struct {
 	hard    raft.HardState
 	snap    raft.Snapshot
 	entries []raft.Entry
+	after   uint64 // the index of the snapshot that the log file follows
+	joint   uint64 // the term that the log file has at the snapshot's index, 0 if it doesn't have it
 }
 
 func (d *disk) snapshotPath() string { return filepath.Join(d.dir, "snapshot.json") }
@@ -68,6 +72,16 @@ func openDisk(dir string) (*disk, saved, error) {
 		return nil, s, fmt.Errorf("%s: %w", d.logPath(), err)
 	}
 	d.hard = s.hard
+	if s.after < s.snap.Index {
+		// The crash came between the snapshot and its log file. What the old one has after the snapshot
+		// belongs to it only if they agree on the entry where they meet.
+		if s.joint != s.snap.Term {
+			s.entries = nil
+		}
+		if good, err = d.startLog(s.snap.Index, s.entries); err != nil {
+			return nil, s, err
+		}
+	}
 	if d.file, err = os.OpenFile(d.logPath(), os.O_CREATE|os.O_RDWR, 0o600); err != nil {
 		return nil, s, err
 	}
@@ -115,6 +129,9 @@ func (d *disk) replay(s *saved) (int64, error) {
 		if err := json.Unmarshal(body, &l); err != nil {
 			return 0, fmt.Errorf("line %d: %w", n, err)
 		}
+		if n == 1 {
+			s.after = l.After
+		}
 		if l.Hard != nil {
 			s.hard = *l.Hard
 		}
@@ -129,7 +146,12 @@ func (d *disk) replay(s *saved) (int64, error) {
 func (s *saved) add(entries []raft.Entry) error {
 	for _, e := range entries {
 		if e.Index <= s.snap.Index {
-			continue // a crash between the snapshot and the new log file: the old one is still there
+			// The snapshot has it (see openDisk). Whatever came after this position is replaced, too.
+			s.entries, s.joint = nil, 0
+			if e.Index == s.snap.Index {
+				s.joint = e.Term
+			}
+			continue
 		}
 		at := e.Index - s.snap.Index - 1
 		if at > uint64(len(s.entries)) {
@@ -182,18 +204,24 @@ func (d *disk) compact(snap raft.Snapshot, rest []raft.Entry) error {
 	if err := replace(d.snapshotPath(), withSum(body)); err != nil {
 		return err
 	}
-	if body, err = json.Marshal(line{Hard: &d.hard, Entries: rest}); err != nil {
-		return err
-	}
-	// Until the new file is in place the old one is valid too: its entries up to the snapshot are skipped.
 	d.file.Close() // Windows doesn't replace an open file
-	err = replace(d.logPath(), withSum(body))
+	_, err = d.startLog(snap.Index, rest)
 	file, openErr := os.OpenFile(d.logPath(), os.O_RDWR, 0o600)
 	if openErr != nil {
 		return errors.Join(err, openErr)
 	}
 	d.file = file
 	return errors.Join(err, seekEnd(file))
+}
+
+// startLog writes a log file with what follows the snapshot at index, and says how long it is.
+func (d *disk) startLog(index uint64, entries []raft.Entry) (int64, error) {
+	body, err := json.Marshal(line{After: index, Hard: &d.hard, Entries: entries})
+	if err != nil {
+		return 0, err
+	}
+	data := withSum(body)
+	return int64(len(data)), replace(d.logPath(), data)
 }
 
 func (d *disk) close() error { return d.file.Close() }

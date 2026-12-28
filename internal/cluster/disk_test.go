@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"bytes"
+	"math/rand"
 	"os"
 	"reflect"
 	"strings"
@@ -84,6 +85,30 @@ func TestACrashAtAnyByte(t *testing.T) {
 	}
 }
 
+// The leader's snapshot replaced entries that were never committed, and the crash came before the new log
+// file: what is left of them after the snapshot doesn't belong to it.
+func TestACrashAfterASnapshotThatReplacedTheLog(t *testing.T) {
+	for _, c := range []struct {
+		term uint64 // of the snapshot's last entry
+		want int
+	}{{1, 2}, {3, 0}} {
+		dir := t.TempDir()
+		d, _ := reopen(t, dir)
+		must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c"), entry(4, 1, "d")}))
+		old, err := os.ReadFile(d.logPath())
+		must(t, err, d.compact(raft.Snapshot{Index: 2, Term: c.term}, nil), d.close(), os.WriteFile(d.logPath(), old, 0o600))
+		again, s := reopen(t, dir)
+		if len(s.entries) != c.want {
+			t.Errorf("snapshot of term %d: %+v are left", c.term, s.entries)
+		}
+		// What is saved next follows the snapshot, and is there after another start.
+		must(t, again.save(nil, []raft.Entry{entry(3, 4, "new")}), again.close())
+		if _, s := reopen(t, dir); len(s.entries) != 1 || s.entries[0].Term != 4 {
+			t.Errorf("snapshot of term %d, later: %+v", c.term, s.entries)
+		}
+	}
+}
+
 func TestDamageStopsTheNode(t *testing.T) {
 	dir := t.TempDir()
 	d, _ := reopen(t, dir)
@@ -113,5 +138,65 @@ func TestACrashBetweenTheSnapshotAndTheNewLog(t *testing.T) {
 	_, s := reopen(t, dir)
 	if s.snap.Index != 2 || !reflect.DeepEqual(s.entries, []raft.Entry{entry(3, 1, "c")}) {
 		t.Errorf("got %+v", s)
+	}
+}
+
+// Random saves, replaced entries, snapshots of its own and from a leader, and crashes in between: what is
+// read back is always what a list in memory says.
+func TestTheDiskAgainstAList(t *testing.T) {
+	t.Parallel()
+	for seed := range int64(12) {
+		r := rand.New(rand.NewSource(seed))
+		dir := t.TempDir()
+		d, _ := reopen(t, dir)
+		var want saved
+		term := uint64(1)
+		check := func(step int, what string) {
+			t.Helper()
+			must(t, d.close())
+			var got saved
+			d, got = reopen(t, dir)
+			same := len(got.entries) == len(want.entries) && got.hard == want.hard && got.snap.Index == want.snap.Index && got.snap.Term == want.snap.Term
+			for i := range want.entries {
+				same = same && reflect.DeepEqual(got.entries[i], want.entries[i])
+			}
+			if !same {
+				t.Fatalf("seed %d, step %d, %s:\ngot  %+v\nwant %+v", seed, step, what, got, want)
+			}
+		}
+		for step := range 40 {
+			switch kind := r.Intn(10); {
+			case kind < 6: // some entries, maybe in place of the last ones
+				term += uint64(r.Intn(2))
+				keep := len(want.entries) - r.Intn(min(len(want.entries), 3)+1)
+				var add []raft.Entry
+				for i := range 1 + r.Intn(3) {
+					add = append(add, entry(want.snap.Index+uint64(keep+i)+1, term, "x"))
+				}
+				want.hard.Term = term
+				want.entries = append(want.entries[:keep:keep], add...)
+				must(t, d.save(&want.hard, add))
+			case kind < 8 || len(want.entries) == 0:
+				check(step, "a restart")
+			default:
+				old, err := os.ReadFile(d.logPath())
+				must(t, err)
+				cut := 1 + r.Intn(len(want.entries))
+				snap := raft.Snapshot{Index: want.entries[cut-1].Index, Term: want.entries[cut-1].Term}
+				rest := want.entries[cut:]
+				if kind == 9 { // from a leader: the log here was wrong
+					term++
+					snap.Index, snap.Term, rest = snap.Index+uint64(r.Intn(3)), term, nil
+				}
+				want.snap, want.entries = snap, rest
+				must(t, d.compact(snap, rest))
+				if r.Intn(2) == 0 {
+					must(t, d.close(), os.WriteFile(d.logPath(), old, 0o600))
+					d, _ = reopen(t, dir)
+					check(step, "a crash in a snapshot")
+				}
+			}
+		}
+		check(40, "the end")
 	}
 }

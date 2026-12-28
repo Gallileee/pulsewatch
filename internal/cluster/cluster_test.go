@@ -133,8 +133,15 @@ func (m *member) start() {
 	}
 	log := slog.New(slog.NewTextHandler(out, nil)).With("at", m.cfg.Node)
 	m.store = store.New()
-	c, err := Open(m.cfg, m.store, "test", log)
-	must(m.w.t, err)
+	var c *Cluster
+	m.w.eventually("it opens", func() (ok bool) {
+		var err error
+		c, err = Open(m.cfg, m.store, "test", log)
+		if err != nil && !strings.Contains(err.Error(), "address") {
+			m.w.t.Fatal(err)
+		}
+		return err == nil
+	})
 	c.timing, c.compact = quick, m.w.compact
 	for _, p := range c.peers {
 		p.client.Transport = m
@@ -146,13 +153,11 @@ func (m *member) start() {
 	}
 	mon := monitor.New(cfg, checkers, m.store, metrics.New("test", nil), nil, clock.Real{}, nil)
 	c.Use(mon, []notify.Notifier{ear{m}})
-	var l net.Listener
-	m.w.eventually("the port is free", func() bool { l, err = net.Listen("tcp", m.cfg.Listen); return err == nil })
 	var ctx context.Context
 	ctx, m.cancel = context.WithCancel(context.Background())
 	m.c, m.done = c, make(chan struct{})
 	go mon.Run(ctx)
-	go func() { m.err = c.Run(ctx, l); close(m.done) }()
+	go func() { m.err = c.Run(ctx); close(m.done) }()
 }
 
 func (m *member) stop() {
@@ -381,6 +386,16 @@ func TestANodeWithAnEmptyDiskCatchesUpFromASnapshot(t *testing.T) {
 	w.same()
 	if w.heard("down web") != 1 {
 		t.Errorf("alerts: %q", w.alerts)
+	}
+}
+
+func TestASecondProcessOfTheSameNodeStaysAwayFromItsFiles(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 3, "web")
+	w.startAll()
+	m := w.nodes[0]
+	if _, err := Open(m.cfg, store.New(), "test", slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "address") {
+		t.Errorf("a second one opened: %v", err)
 	}
 }
 

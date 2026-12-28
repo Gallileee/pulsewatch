@@ -124,6 +124,7 @@ type Cluster struct {
 	log     *slog.Logger
 	store   *store.Store
 	disk    *disk
+	listen  net.Listener
 	timing  timing
 	boot    string
 	compact int
@@ -189,8 +190,23 @@ type delivery struct {
 	next       time.Time
 }
 
-// Open reads what the node saved into st, and gets ready to Run.
+// Open reads what the node saved into st, and gets ready to Run. It takes the address first: when this
+// node runs already, the second one must not touch its files.
 func Open(cfg config.Cluster, st *store.Store, version string, log *slog.Logger) (*Cluster, error) {
+	listener, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("the cluster's address: %w", err)
+	}
+	c, err := open(cfg, st, version, log)
+	if err != nil {
+		listener.Close()
+		return nil, err
+	}
+	c.listen = listener
+	return c, nil
+}
+
+func open(cfg config.Cluster, st *store.Store, version string, log *slog.Logger) (*Cluster, error) {
 	d, s, err := openDisk(cfg.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("the cluster's log: %w", err)
@@ -276,7 +292,7 @@ func (c *Cluster) offset(now time.Time) time.Duration {
 //
 // An alert that is on its way when stop ends is waited for, a little: the others should know that it
 // was sent.
-func (c *Cluster) Run(stop context.Context, listener net.Listener) error {
+func (c *Cluster) Run(stop context.Context) error {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(stop))
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -292,7 +308,7 @@ func (c *Cluster) Run(stop context.Context, listener net.Listener) error {
 		ErrorLog: slog.NewLogLogger(c.log.Handler(), slog.LevelDebug),
 	}
 	serverErr := make(chan error, 1)
-	wg.Go(func() { serverErr <- server.Serve(listener) })
+	wg.Go(func() { serverErr <- server.Serve(c.listen) })
 	defer server.Close()
 	for _, p := range c.peers {
 		wg.Go(func() { p.run(ctx, c.reachable) })

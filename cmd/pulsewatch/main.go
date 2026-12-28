@@ -235,12 +235,7 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 	if err != nil {
 		return fmt.Errorf("web server: %w", err)
 	}
-	var clusterListener net.Listener
 	if r.cluster != nil {
-		if clusterListener, err = net.Listen("tcp", r.cfg.Cluster.Listen); err != nil {
-			listener.Close()
-			return fmt.Errorf("the cluster's address: %w", err)
-		}
 		log.Info("node of a cluster", "node", r.cfg.Cluster.Node, "address", r.cfg.Cluster.Listen, "nodes", len(r.cfg.Cluster.Nodes))
 	}
 	log.Info("status page", "address", "http://"+displayAddr(address), "targets", len(r.cfg.Targets))
@@ -261,7 +256,7 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 	clusterCtx, leave := context.WithCancel(context.WithoutCancel(ctx))
 	defer leave()
 	if r.cluster != nil {
-		go func() { clusterErr <- r.cluster.Run(clusterCtx, clusterListener) }()
+		go func() { clusterErr <- r.cluster.Run(clusterCtx) }()
 	}
 	if dataFile != "" {
 		go saveLoop(ctx, r.store, dataFile, log)
