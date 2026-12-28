@@ -88,6 +88,14 @@ func New(cfg *config.Config, checkers []check.Checker, st *store.Store, m *metri
 	return mon
 }
 
+// Refresh sets what the metrics say about incidents from the store, after it was replaced.
+func (m *Monitor) Refresh() {
+	for _, t := range m.Targets {
+		_, open := m.Store.OpenIncident(t.Config.ID)
+		m.Metrics.SetIncident(t.Config.ID, open)
+	}
+}
+
 // tracker carries on where the store says: the failure streak, the open incident.
 func (m *Monitor) tracker(id, name string, open, resolve int) *incident.Tracker {
 	tracker := incident.NewTracker(id, name, open, resolve)

@@ -4,7 +4,7 @@
 
 Plan: docs/plans/2026-12-28-cluster.md. For users: docs/cluster.md.
 
-- `internal/raft`: the algorithm without goroutines, clocks, files or sockets, and the simulation. 14
+- `internal/raft`: the algorithm without goroutines, clocks, files or sockets, and the simulation. 16
   deliberate mistakes in it (a vote not saved, a minority that decides, an old term's entry committed by
   counting...) were each caught by a test. Bugs the simulation found: a refused pre-vote raised the asker's
   term, so two nodes could go on refusing each other for ever.
@@ -12,6 +12,10 @@ Plan: docs/plans/2026-12-28-cluster.md. For users: docs/cluster.md.
   proposes verdicts; `apply` must depend on nothing but the entry. `monitor.CheckOnce` was split into `Judge` and
   `Accept` for it. A new leader acts only once an entry of its own term is committed (`raft.Node.Leads`):
   before that it doesn't know which alerts were sent.
+- An independent tester found 12 bugs in the first version; `internal/cluster/hard_test.go` and
+  `raft_test.go` keep them away. The worst: one message per request, so nodes far apart with many targets
+  lost observations (now everything that gathered goes in one request); rounds that went by the clock; a node
+  without its disk that believed a leader that had slept through an election.
 - `cmd/pulsewatch/cluster_test.go` runs real processes when `PULSEWATCH_CHAOS` is set; CI does, with `-race`.
 
 Next steps:

@@ -2,30 +2,47 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strconv"
+	"sync"
 	"time"
+
+	"github.com/Gallileee/pulsewatch/internal/raft"
 )
 
 // Nodes talk over HTTP: a POST with a JSON body, signed with the shared secret. The signature covers
-// who sends it and to whom, so a message can't be turned around or passed on to a third node, and the
-// body's length and digest, so it is checked before any of a stranger's body is read. An old
-// one sent again does no harm: the algorithm expects a network that repeats messages, and an
-// observation counts once.
+//
+//   - who sends it and to whom, so a message can't be turned around or passed on to a third node;
+//   - the body's length and digest, so it is checked before any of a stranger's body is read;
+//   - the receiver's session (a random name for each start of a process) and a number that grows, so a
+//     message that someone recorded can't be sent again. A sender learns the session from the refusal of its
+//     first message.
+//
+// One request at a time is on its way to a node, with all that has gathered meanwhile. So the distance
+// costs a delay but doesn't limit how much gets through.
 
 const (
-	messagePath = "/cluster/message"
-	headerFrom  = "Pulsewatch-From"
-	headerTo    = "Pulsewatch-To"
-	headerSum   = "Pulsewatch-Digest"
-	headerSign  = "Pulsewatch-Signature"
+	messagePath   = "/cluster/message"
+	headerFrom    = "Pulsewatch-From"
+	headerTo      = "Pulsewatch-To"
+	headerSession = "Pulsewatch-Session" // the receiver's; also in its answer
+	headerSender  = "Pulsewatch-Sender"  // the sender's session, and the lane
+	headerNumber  = "Pulsewatch-Number"
+	headerSum     = "Pulsewatch-Digest"
+	headerSign    = "Pulsewatch-Signature"
 	// maxMessage bounds what is read from the network: a snapshot of a large history has some 20 MB.
 	maxMessage = 256 << 20
+	// maxQueue bounds the algorithm's messages that wait for a node; it sends lost ones again.
+	maxQueue = 256
 )
 
 func digest(body []byte) string {
@@ -33,35 +50,96 @@ func digest(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func sign(secret, from, to string, size int64, digest string) string {
+// signature is over all the headers that say something, and the length.
+func signature(secret string, h http.Header, size int64) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	fmt.Fprintf(mac, "pulsewatch-cluster-1\n%q\n%q\n%d\n%q", from, to, size, digest)
+	fmt.Fprintln(mac, "pulsewatch-cluster-1", size)
+	for _, name := range []string{headerFrom, headerTo, headerSession, headerSender, headerNumber, headerSum} {
+		fmt.Fprintf(mac, "%q\n", h.Get(name))
+	}
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// peer sends messages to one node. The small ones go one at a time and in order; a snapshot has a lane
-// of its own, so it doesn't hold up the heartbeats.
-type peer struct {
-	name, url, self, secret string
-	client                  *http.Client
-	queue, big              chan []byte
+// allowed is how long a message of this size may take; 100 kB/s is slow enough. A node that is gone
+// without a word must not hold up the others for long.
+func allowed(size int64) time.Duration {
+	return 3*time.Second + time.Duration(size/100)*time.Millisecond
 }
 
-func newPeer(self, name, url, secret string) *peer {
-	return &peer{name: name, url: url, self: self, secret: secret, queue: make(chan []byte, 64), big: make(chan []byte),
+// peer sends messages to one node. A snapshot has a lane of its own, so it doesn't hold up the
+// heartbeats.
+type peer struct {
+	name, url, self, secret, boot string
+	client                        *http.Client
+	big                           chan []byte
+	wake                          chan struct{}
+
+	mu      sync.Mutex
+	queue   envelope
+	session string // the other node's, as far as known
+	number  uint64
+}
+
+func newPeer(self, name, url, secret, boot string) *peer {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil // HTTP_PROXY is for the checks; the nodes know where they are
+	return &peer{name: name, url: url, self: self, secret: secret, boot: boot, big: make(chan []byte), wake: make(chan struct{}, 1),
 		client: &http.Client{
-			// The secret's signature goes to the address in the config and nowhere else.
+			Transport: transport,
+			// The signature goes to the address in the config and nowhere else.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}}
 }
 
-// send puts a message in the queue; when it is full, the message is lost, as in a bad network.
-func (p *peer) send(body []byte) {
+// send adds a message to what goes with the next request. A newer one of a kind makes an older one
+// needless: a log's Append has all that the node lacks, and a check says more than the one before.
+func (p *peer) send(e envelope) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	q := &p.queue
+	for _, m := range e.Raft {
+		if m.Type == raft.Append {
+			q.Raft = slices.DeleteFunc(q.Raft, func(old *raft.Message) bool { return old.Type == raft.Append })
+		}
+		q.Raft = append(q.Raft, m)
+	}
+	if extra := len(q.Raft) - maxQueue; extra > 0 {
+		q.Raft = slices.Delete(q.Raft, 0, extra)
+	}
+	for _, o := range e.Seen {
+		q.Seen = slices.DeleteFunc(q.Seen, func(old observation) bool { return old.Result.TargetID == o.Result.TargetID })
+		q.Seen = append(q.Seen, o)
+	}
+	q.Sent = append(q.Sent, e.Sent...)
+	q.Presence = cmp.Or(e.Presence, q.Presence)
 	select {
-	case p.queue <- body:
+	case p.wake <- struct{}{}:
 	default:
 	}
 }
+
+func (p *peer) take() envelope {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e := p.queue
+	p.queue = envelope{}
+	return e
+}
+
+// putBack keeps what nobody would send again for the next request, unless there is something newer.
+func (p *peer) putBack(e envelope) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, o := range e.Seen {
+		if o.age() < keepObservation && !slices.ContainsFunc(p.queue.Seen, func(n observation) bool { return n.Result.TargetID == o.Result.TargetID }) {
+			p.queue.Seen = append(p.queue.Seen, o)
+		}
+	}
+	p.queue.Sent = append(e.Sent, p.queue.Sent...)
+}
+
+// keepObservation is how old a check may get while it waits for a node to answer.
+const keepObservation = time.Minute
 
 // sendBig sends a snapshot, unless one is on its way already.
 func (p *peer) sendBig(body func() []byte) {
@@ -79,7 +157,7 @@ func (p *peer) runBig(ctx context.Context, onError func(name string, err error))
 		case <-ctx.Done():
 			return
 		case <-p.big:
-			if err := p.post(ctx, <-p.big); err != nil && ctx.Err() == nil {
+			if err := p.post(ctx, "big", <-p.big); err != nil && ctx.Err() == nil {
 				onError(p.name, err)
 			}
 		}
@@ -90,13 +168,19 @@ func (p *peer) runBig(ctx context.Context, onError func(name string, err error))
 func (p *peer) run(ctx context.Context, onChange func(name string, err error)) {
 	reachable, first := false, true
 	for {
-		var body []byte
 		select {
 		case <-ctx.Done():
 			return
-		case body = <-p.queue:
+		case <-p.wake:
 		}
-		err := p.post(ctx, body)
+		e := p.take()
+		for i := range e.Seen {
+			e.Seen[i].Age = e.Seen[i].age()
+		}
+		body, err := json.Marshal(e)
+		if err == nil {
+			err = p.post(ctx, "small", body)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -104,78 +188,131 @@ func (p *peer) run(ctx context.Context, onChange func(name string, err error)) {
 			reachable, first = ok, false
 			onChange(p.name, err)
 		}
-		if err != nil { // what waited meanwhile is old; the algorithm sends it again
-			for len(p.queue) > 0 {
-				<-p.queue
-			}
-		}
-	}
-}
-
-func (p *peer) post(ctx context.Context, body []byte) error {
-	// A node that is gone without a word must not hold up the queue for long; 100 kB/s is slow enough.
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second+time.Duration(len(body)/100)*time.Millisecond)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url+messagePath, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(headerFrom, p.self)
-	req.Header.Set(headerTo, p.name)
-	sum := digest(body)
-	req.Header.Set(headerSum, sum)
-	req.Header.Set(headerSign, sign(p.secret, p.self, p.name, int64(len(body)), sum))
-	res, err := p.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096)) // so the connection is used again
-	if res.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("it answered %s", res.Status)
-	}
-	return nil
-}
-
-// receive takes messages for self from the other nodes; anything without a valid signature is refused.
-func receive(self, secret string, nodes map[string]bool, take func(from string, body []byte) error) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != messagePath {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			http.Error(w, "only POST", http.StatusMethodNotAllowed)
-			return
-		}
-		from, to := r.Header.Get(headerFrom), r.Header.Get(headerTo)
-		if !nodes[from] || from == self || to != self {
-			http.Error(w, "not a message for this node", http.StatusForbidden)
-			return
-		}
-		sum := r.Header.Get(headerSum)
-		if !hmac.Equal([]byte(sign(secret, from, to, r.ContentLength, sum)), []byte(r.Header.Get(headerSign))) {
-			http.Error(w, "wrong signature: do the nodes have the same secret?", http.StatusForbidden)
-			return
-		}
-		if r.ContentLength > maxMessage {
-			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			return // the sender is gone
+			p.mu.Lock()
+			p.session = "" // it may be another one by now, and its refusal can get lost behind a big body
+			p.mu.Unlock()
+			p.putBack(e)
 		}
-		if digest(body) != sum {
-			http.Error(w, "not the body that was signed", http.StatusForbidden)
+	}
+}
+
+func (p *peer) post(ctx context.Context, lane string, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, allowed(int64(len(body))))
+	defer cancel()
+	for try := 0; ; try++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url+messagePath, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		p.mu.Lock()
+		p.number++
+		session, number := p.session, p.number
+		p.mu.Unlock()
+		for name, value := range map[string]string{
+			"Content-Type": "application/json", headerFrom: p.self, headerTo: p.name, headerSession: session,
+			headerSender: p.boot + " " + lane, headerNumber: strconv.FormatUint(number, 10), headerSum: digest(body),
+		} {
+			req.Header.Set(name, value)
+		}
+		req.Header.Set(headerSign, signature(p.secret, req.Header, int64(len(body))))
+		if session == "" {
+			// It will only say what its session is: no need to send it the body.
+			req.Body, req.GetBody, req.ContentLength = http.NoBody, nil, 0
+		}
+		res, err := p.client.Do(req)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096)) // so the connection is used again
+		res.Body.Close()
+		if res.StatusCode == http.StatusConflict && try == 0 {
+			p.mu.Lock()
+			p.session = res.Header.Get(headerSession)
+			p.mu.Unlock()
+			continue
+		}
+		if res.StatusCode != http.StatusNoContent {
+			return fmt.Errorf("it answered %s", res.Status)
+		}
+		return nil
+	}
+}
+
+// receiver takes messages for self from the other nodes; anything without a valid signature is refused.
+type receiver struct {
+	self, secret, session string
+	nodes                 map[string]bool
+	take                  func(from string, body []byte) error
+
+	mu   sync.Mutex
+	last map[string]uint64 // by the sender's session and lane: the highest number so far
+}
+
+func (rc *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	control := http.NewResponseController(w)
+	// Whoever is refused gets the answer and no more: the body isn't waited for.
+	refuse := func(status int, why string) {
+		w.Header().Set("Connection", "close")
+		_ = control.SetReadDeadline(time.Now())
+		http.Error(w, why, status)
+	}
+	h := r.Header
+	from := h.Get(headerFrom)
+	switch {
+	case r.URL.Path != messagePath:
+		refuse(http.StatusNotFound, "not found")
+		return
+	case r.Method != http.MethodPost:
+		w.Header().Set("Allow", http.MethodPost)
+		refuse(http.StatusMethodNotAllowed, "only POST")
+		return
+	case !rc.nodes[from] || from == rc.self || h.Get(headerTo) != rc.self:
+		refuse(http.StatusForbidden, "not a message for this node")
+		return
+	case h.Get(headerSession) != rc.session:
+		w.Header().Set(headerSession, rc.session)
+		if r.ContentLength != 0 {
+			refuse(http.StatusConflict, "another session")
 			return
 		}
-		if err := take(from, body); err != nil {
-			http.Error(w, "not understood", http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
+		http.Error(w, "another session", http.StatusConflict)
+		return
+	case !hmac.Equal([]byte(signature(rc.secret, h, r.ContentLength)), []byte(h.Get(headerSign))):
+		refuse(http.StatusForbidden, "wrong signature: do the nodes have the same secret?")
+		return
+	case r.ContentLength > maxMessage:
+		refuse(http.StatusRequestEntityTooLarge, "too large")
+		return
+	case !rc.isNew(h):
+		refuse(http.StatusForbidden, "it was here before")
+		return
+	}
+	_ = control.SetReadDeadline(time.Now().Add(allowed(r.ContentLength)))
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return // the sender is gone
+	}
+	_ = control.SetReadDeadline(time.Time{})
+	if digest(body) != h.Get(headerSum) {
+		refuse(http.StatusForbidden, "not the body that was signed")
+		return
+	}
+	if err := rc.take(from, body); err != nil {
+		http.Error(w, "not understood", http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (rc *receiver) isNew(h http.Header) bool {
+	number, err := strconv.ParseUint(h.Get(headerNumber), 10, 64)
+	key := h.Get(headerFrom) + " " + h.Get(headerSender)
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if err != nil || number <= rc.last[key] {
+		return false
+	}
+	rc.last[key] = number
+	return true
 }

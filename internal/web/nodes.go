@@ -32,8 +32,17 @@ func (p *Page) addCluster(c Cluster, now time.Time) {
 		// What the page has isn't wrong, but nobody checks whether it still is so.
 		p.Overall = Overall{"unknown", "Not up to date"}
 		note := fmt.Sprintf("%s can't reach a majority of the nodes, so this is how things were %s ago.", v.Node, notify.Duration(max(now.Sub(v.Since), 0)))
-		if allUnchecked(p.Targets) {
-			note = fmt.Sprintf("%s is waiting for the other nodes. The first start needs all of them.", v.Node)
+		up := 0
+		for _, n := range v.Nodes {
+			if n.Up {
+				up++
+			}
+		}
+		switch {
+		case v.Joining:
+			note = fmt.Sprintf("%s has no history yet and waits for the other nodes. The first start needs all of them.", v.Node)
+		case up > len(v.Nodes)/2:
+			note = fmt.Sprintf("%s has no leader to follow, so this is how things were %s ago.", v.Node, notify.Duration(max(now.Sub(v.Since), 0)))
 		}
 		v.Notes = append(v.Notes, note)
 	}
@@ -45,18 +54,9 @@ func (p *Page) addCluster(c Cluster, now time.Time) {
 			v.Notes = append(v.Notes, fmt.Sprintf("The clocks of %s and %s are %s apart.", v.Node, n.Name, notify.Duration(off.Abs())))
 		}
 		if n.OtherTargets {
-			v.Notes = append(v.Notes, fmt.Sprintf("%s and %s have different targets in their config files.", v.Node, n.Name))
+			v.Notes = append(v.Notes, fmt.Sprintf("%s and %s have different targets or intervals in their config files.", v.Node, n.Name))
 		}
 	}
-}
-
-func allUnchecked(targets []TargetView) bool {
-	for _, t := range targets {
-		if !t.LastChecked.IsZero() {
-			return false
-		}
-	}
-	return true
 }
 
 // writeClusterMetrics adds the cluster to the Prometheus metrics.

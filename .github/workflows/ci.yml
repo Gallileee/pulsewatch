@@ -46,6 +46,9 @@ jobs:
         env:
           PULSEWATCH_CHAOS: "1"
           PULSEWATCH_RACE: "1"
+      - run: go test -race ./internal/cluster -run Distant -v
+        env:
+          PULSEWATCH_CHAOS: "1"
       - run: go test ./internal/raft -run EveryFault -v
         env:
           RAFT_SEEDS: "30000"

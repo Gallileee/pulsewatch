@@ -66,7 +66,7 @@ func (rt *roundTest) at(s float64) time.Time {
 func (rt *roundTest) add(s float64, node string, status check.Status) observation {
 	rt.seq++
 	o := observation{Result: saw(status, "", 0), Boot: "x", Seq: rt.seq}
-	rt.r.add(rt.at(s), node, o, time.Minute, time.Time{})
+	rt.r.add(rt.at(s), node, o, time.Minute, time.Hour)
 	return o
 }
 
@@ -130,26 +130,26 @@ func TestAnObservationCountsOnce(t *testing.T) {
 	if n := rt.close(0, "a"); n != 1 {
 		t.Fatal(n)
 	}
-	rt.r.add(rt.at(50), "a", o, time.Minute, time.Time{}) // the network repeats it
+	rt.r.add(rt.at(50), "a", o, time.Minute, time.Hour) // the network repeats it
 	if n := rt.close(65, "a"); n != 0 {
 		t.Errorf("a repeated one counted again (%d)", n)
 	}
 	// A new leader knows only the history: the last verdict was at 0, and this one was before it.
 	next := &roundTest{start: rt.start}
 	o.Age = 51 * time.Second
-	next.r.add(next.at(50), "a", o, time.Minute, next.at(0))
+	next.r.add(next.at(50), "a", o, time.Minute, 50*time.Second)
 	if n := next.close(65, "a"); n != 0 {
 		t.Errorf("one that the last leader had counted again (%d)", n)
 	}
 	// One that the old leader took with it counts.
 	o.Age = 20 * time.Second
 	o.Seq++
-	next.r.add(next.at(50), "a", o, time.Minute, next.at(0))
+	next.r.add(next.at(50), "a", o, time.Minute, 50*time.Second)
 	if n := next.close(50, "a"); n != 1 {
 		t.Errorf("a new one doesn't count (%d)", n)
 	}
 	// A process that was started again counts from one.
-	next.r.add(next.at(110), "a", observation{Result: saw(check.Up, "", 0), Boot: "y", Seq: 1}, time.Minute, next.at(50))
+	next.r.add(next.at(110), "a", observation{Result: saw(check.Up, "", 0), Boot: "y", Seq: 1}, time.Minute, 60*time.Second)
 	if n := next.close(110, "a"); n != 1 {
 		t.Errorf("one after a restart doesn't count (%d)", n)
 	}

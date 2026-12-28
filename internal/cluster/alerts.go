@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,7 +20,7 @@ func (c *Cluster) deliverOne(n notify.Notifier, a notify.Alert, id, key string) 
 	ctx, cancel := context.WithTimeout(context.Background(), sendingTakes)
 	defer cancel()
 	err := n.Notify(ctx, a)
-	c.logAttempt(key, a, err)
+	c.logAttempt(n.Name(), a, err)
 	c.tried <- attempt{sent{ID: id, To: key}, err}
 }
 
@@ -45,7 +46,7 @@ func (c *Cluster) busy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.node.Role() == raft.Leader && slices.ContainsFunc(c.outbox, func(w waiting) bool {
-		return slices.ContainsFunc(notifierKeys(c.notifiers), func(key string) bool {
+		return slices.ContainsFunc(c.keys, func(key string) bool {
 			d := c.sending[w.ID+" "+key]
 			return d != nil && d.sent && !slices.Contains(w.Done, key)
 		})
@@ -60,9 +61,13 @@ func (c *Cluster) noteAttempt(a attempt) {
 	}
 	d.busy, d.sent = false, a.err == nil
 	d.tries++
+	var slow interface{ Timeout() bool }
+	if errors.As(a.err, &slow) && slow.Timeout() {
+		d.maybe++
+	}
 	d.next = time.Now().Add(c.timing.retry * time.Duration(d.tries))
 	if a.err == nil {
-		c.handle(incoming{c.cfg.Node, envelope{Sent: &a.sent}})
+		c.handle(incoming{c.cfg.Node, envelope{Sent: []sent{a.sent}}})
 	}
 }
 
@@ -77,13 +82,17 @@ func (c *Cluster) raiseAlarm(now time.Time) {
 		}
 	}
 	since := c.leadSince
-	why := "no word from " + strings.Join(silent, ", ")
-	if len(silent) == 0 {
-		why = "they don't agree on a leader"
+	what := "can't reach a majority of the nodes, so outages go unnoticed"
+	if len(c.cfg.Nodes)-len(silent) > len(c.cfg.Nodes)/2 {
+		what = "has no leader, though it hears a majority of the nodes: if they have one, only this node's page stands still, or else outages go unnoticed"
+	}
+	why := "every node answers"
+	if len(silent) > 0 {
+		why = "no word from " + strings.Join(silent, ", ")
 	}
 	a := &notify.Alert{Kind: notify.KindDown, Incident: incident.Incident{
 		ID: fmt.Sprintf("cluster-%s-%d", c.cfg.Node, since.Unix()), TargetID: nodeID(c.cfg.Node), TargetName: "The Pulsewatch cluster",
-		Started: since.UTC(), Cause: fmt.Sprintf("%s can't reach a majority of the nodes (%s), so outages go unnoticed", c.cfg.Node, why),
+		Started: since.UTC(), Cause: fmt.Sprintf("%s %s (%s)", c.cfg.Node, what, why),
 		LastMessage: why, Checks: 1,
 	}, StatusPage: c.monitor.PublicURL}
 	c.alarm = a

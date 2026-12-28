@@ -54,7 +54,7 @@ func TestThePageOfACluster(t *testing.T) {
 	}
 	has("/", "Degraded performance", `title="Answers, leads">frankfurt`, `node-silent" title="No word from it">helsinki`,
 		"frankfurt 31 ms", `location-down">prague down`,
-		"The clocks of prague and frankfurt are 42s apart.", "prague and frankfurt have different targets in their config files.")
+		"The clocks of prague and frankfurt are 42s apart.", "prague and frankfurt have different targets or intervals in their config files.")
 	has("/api/status", `"node": "frankfurt", "status": "up"`, `"majority": true`)
 	has("/metrics", `pulsewatch_cluster_node_up{node="helsinki"} 0`, "pulsewatch_cluster_majority 1", "pulsewatch_cluster_leader 0",
 		"pulsewatch_cluster_alerts_waiting 2", `pulsewatch_cluster_clock_offset_seconds{node="frankfurt"} -42.25`)
@@ -64,13 +64,16 @@ func TestThePageOfACluster(t *testing.T) {
 
 	f.status.Majority, f.status.Leader, f.status.Since = false, "", now
 	clk.Advance(5 * time.Minute)
-	has("/", "Not up to date", "prague can&#39;t reach a majority of the nodes, so this is how things were 5m ago.")
+	has("/", "Not up to date", "prague has no leader to follow, so this is how things were 5m ago.")
+	f.status.Nodes[1].Up = false
+	clk.Advance(time.Second)
+	has("/", "prague can&#39;t reach a majority of the nodes, so this is how things were 5m ago.")
 	if code, body := get("/healthz"); code != 503 || !strings.Contains(body, "majority") {
 		t.Errorf("healthz %d %s", code, body)
 	}
-	s.Store = store.New()
+	f.status.Joining = true
 	clk.Advance(time.Second)
-	has("/", "prague is waiting for the other nodes. The first start needs all of them.")
+	has("/", "prague has no history yet and waits for the other nodes. The first start needs all of them.")
 
 	s.Cluster = nil
 	clk.Advance(time.Second)

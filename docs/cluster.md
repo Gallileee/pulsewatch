@@ -42,19 +42,21 @@ is the status page. [examples/cluster](../examples/cluster) runs three on one ma
   from 1 of 3 locations: ..." as the message, and nobody is woken up. The card shows what each node saw.
 - **An outage makes one incident and one alert,** also when the leader dies in the middle of it. An alert
   waits in the shared history until it has gone out, so the next leader sends what the last one couldn't.
-  If a leader is killed in the moment between sending an alert and noting that it did, the alert comes twice.
+  It may come twice when a leader is killed, or cut off, after sending an alert and before the others know
+  that it did. A webhook can tell by `kind` and `incident.id`, which are the same in both.
 - **The nodes watch each other.** One that is silent for about a minute is an incident with an alert:
   "Pulsewatch in helsinki is down: no word from it".
 - **A node that can't reach a majority says so.** Its page shows "Not up to date", `/healthz` answers 503,
   and after three minutes it sends an alert of its own, since by then outages go unnoticed.
 - **A node that was away catches up,** also from an empty disk.
 
-An alert that no server takes is tried again for an hour, and then given up.
+An alert that no server takes is tried again for an hour, and then given up. If the server only doesn't answer in
+time, it may have taken it, so the leader tries it only once more.
 
 ## Security
 
 The nodes talk over HTTP. Every message is signed with the secret (HMAC-SHA256 over the sender, the
-receiver and the body), so nobody without it can take part. The messages aren't encrypted: they hold what the
+receiver, a number and the body), so nobody without it can take part, or send again what they recorded. The messages aren't encrypted: they hold what the
 status page shows and the names of your targets. Over the internet, put them in a VPN such as WireGuard,
 or behind a proxy with TLS and give its `https://` address as `url`.
 
@@ -63,7 +65,7 @@ The names of the nodes are public, on the status page. Their addresses aren't.
 ## Running it
 
 - **A new config:** change it on one node after another (SIGHUP or a restart). The leader's config decides
-  about thresholds, maintenance and alerts. While the files differ, the page says that the targets do; a target
+  about thresholds, maintenance and alerts. While the targets or their intervals differ, the page says so; a target
   that only the leader lacks isn't judged until it has it. The history of a target is dropped when no node
   has it any more.
 - **A new version:** update one node after another. If a version ever changes the log's format, its notes
@@ -75,6 +77,7 @@ The names of the nodes are public, on the status page. Their addresses aren't.
   have what it forgot.
 - **`the cluster's log: ... damaged`:** something changed the file. Move `data_dir` away and start the node
   empty, as above.
+- **Different intervals:** a target that the nodes check at different intervals gets a verdict at the longest.
 - **Clocks:** the nodes use the median of their clocks, so one wrong clock changes nothing. The page tells about
   one that is off by 5 seconds or more.
 

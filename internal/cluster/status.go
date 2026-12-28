@@ -1,7 +1,7 @@
 package cluster
 
 import (
-	"slices"
+	"maps"
 	"time"
 )
 
@@ -14,6 +14,8 @@ type Status struct {
 	Majority bool         `json:"majority"`
 	Since    time.Time    `json:"since"`
 	Nodes    []NodeStatus `json:"nodes"`
+	// Joining: the node waits for the history, or, at the first start, for the other nodes.
+	Joining bool `json:"joining,omitempty"`
 	// Waiting is how many alerts haven't gone to everyone.
 	Waiting int `json:"alerts_waiting"`
 }
@@ -27,7 +29,7 @@ type NodeStatus struct {
 	Version string    `json:"-"`
 	// ClockOffset is how far its clock is from this node's, in seconds.
 	ClockOffset float64 `json:"clock_offset_s"`
-	// OtherTargets: its config has other targets than this node's.
+	// OtherTargets: its config has other targets than this node's, or other intervals.
 	OtherTargets bool `json:"other_targets,omitempty"`
 }
 
@@ -36,8 +38,8 @@ func (c *Cluster) Status() Status {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s := Status{Node: c.cfg.Node, Leader: c.lead, Majority: !c.cutOff, Since: c.leadSince.UTC(), Waiting: len(c.outbox)}
-	own := c.targetIDs()
+	s := Status{Node: c.cfg.Node, Leader: c.lead, Majority: !c.cutOff, Since: c.leadSince.UTC(), Waiting: len(c.outbox), Joining: c.joining}
+	own := c.intervals()
 	for _, n := range c.cfg.Nodes {
 		v := NodeStatus{Name: n.Name}
 		if n.Name == c.cfg.Node {
@@ -45,7 +47,7 @@ func (c *Cluster) Status() Status {
 		} else if h, ok := c.present[n.Name]; ok {
 			v.Up, v.Heard, v.Version = now.Sub(h.at) < c.timing.silent, h.at.UTC(), h.Version
 			v.ClockOffset = float64(h.offset.Milliseconds()) / 1000
-			v.OtherTargets = !slices.Equal(own, h.Targets)
+			v.OtherTargets = !maps.Equal(own, h.Targets)
 		}
 		s.Nodes = append(s.Nodes, v)
 	}

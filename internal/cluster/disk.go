@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/raft"
 )
@@ -30,6 +31,8 @@ type disk struct {
 }
 
 type line struct {
+	// Commit is what was known to be committed then, so a node that starts alone can show it.
+	Commit uint64 `json:"commit,omitempty"`
 	// After is on the first line of a log file that a snapshot started: the snapshot's index.
 	After   uint64          `json:"after,omitempty"`
 	Hard    *raft.HardState `json:"hard,omitempty"`
@@ -40,6 +43,7 @@ type saved struct {
 	hard    raft.HardState
 	snap    raft.Snapshot
 	entries []raft.Entry
+	commit  uint64
 	after   uint64 // the index of the snapshot that the log file follows
 	joint   uint64 // the term that the log file has at the snapshot's index, 0 if it doesn't have it
 }
@@ -78,7 +82,7 @@ func openDisk(dir string) (*disk, saved, error) {
 		if s.joint != s.snap.Term {
 			s.entries = nil
 		}
-		if good, err = d.startLog(s.snap.Index, s.entries); err != nil {
+		if good, err = d.startLog(s.snap.Index, s.entries, s.commit); err != nil {
 			return nil, s, err
 		}
 	}
@@ -132,6 +136,7 @@ func (d *disk) replay(s *saved) (int64, error) {
 		if n == 1 {
 			s.after = l.After
 		}
+		s.commit = max(s.commit, l.Commit)
 		if l.Hard != nil {
 			s.hard = *l.Hard
 		}
@@ -178,14 +183,14 @@ func checked(text []byte) ([]byte, error) {
 }
 
 // save writes votes and entries and returns once they are on the disk.
-func (d *disk) save(hard *raft.HardState, entries []raft.Entry) error {
+func (d *disk) save(hard *raft.HardState, entries []raft.Entry, commit uint64) error {
 	if hard == nil && len(entries) == 0 {
 		return nil
 	}
 	if hard != nil {
 		d.hard = *hard
 	}
-	body, err := json.Marshal(line{Hard: hard, Entries: entries})
+	body, err := json.Marshal(line{Commit: commit, Hard: hard, Entries: entries})
 	if err != nil {
 		return err
 	}
@@ -195,8 +200,10 @@ func (d *disk) save(hard *raft.HardState, entries []raft.Entry) error {
 	return d.file.Sync()
 }
 
-// compact saves a snapshot and starts a log file with the entries after it.
-func (d *disk) compact(snap raft.Snapshot, rest []raft.Entry) error {
+// compact saves a snapshot and starts a log file with the entries after it. After an error file is nil if
+// the node can't go on; otherwise the old log file still is, and a snapshot of what was applied may be
+// left for later. One from a leader may not: the old log can have entries that contradict it.
+func (d *disk) compact(snap raft.Snapshot, rest []raft.Entry, commit uint64) error {
 	body, err := json.Marshal(snap)
 	if err != nil {
 		return err
@@ -205,9 +212,10 @@ func (d *disk) compact(snap raft.Snapshot, rest []raft.Entry) error {
 		return err
 	}
 	d.file.Close() // Windows doesn't replace an open file
-	_, err = d.startLog(snap.Index, rest)
+	_, err = d.startLog(snap.Index, rest, commit)
 	file, openErr := os.OpenFile(d.logPath(), os.O_RDWR, 0o600)
 	if openErr != nil {
+		d.file = nil
 		return errors.Join(err, openErr)
 	}
 	d.file = file
@@ -215,8 +223,8 @@ func (d *disk) compact(snap raft.Snapshot, rest []raft.Entry) error {
 }
 
 // startLog writes a log file with what follows the snapshot at index, and says how long it is.
-func (d *disk) startLog(index uint64, entries []raft.Entry) (int64, error) {
-	body, err := json.Marshal(line{After: index, Hard: &d.hard, Entries: entries})
+func (d *disk) startLog(index uint64, entries []raft.Entry, commit uint64) (int64, error) {
+	body, err := json.Marshal(line{Commit: commit, After: index, Hard: &d.hard, Entries: entries})
 	if err != nil {
 		return 0, err
 	}
@@ -224,7 +232,12 @@ func (d *disk) startLog(index uint64, entries []raft.Entry) (int64, error) {
 	return int64(len(data)), replace(d.logPath(), data)
 }
 
-func (d *disk) close() error { return d.file.Close() }
+func (d *disk) close() error {
+	if d.file == nil {
+		return nil
+	}
+	return d.file.Close()
+}
 
 // replace writes a file so that a crash leaves the old one or the new one.
 func replace(path string, data []byte) error {
@@ -237,8 +250,15 @@ func replace(path string, data []byte) error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
+	// On Windows a file that someone reads (a backup, a virus scanner) can't be replaced; most let go soon.
+	for try := 0; ; try++ {
+		if err = os.Rename(tmp, path); err == nil {
+			break
+		}
+		if try == 10 {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	return syncDir(filepath.Dir(path))
 }

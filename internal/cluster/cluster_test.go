@@ -36,6 +36,7 @@ type world struct {
 	status map[string]check.Status // by "node target", or "target" for all nodes
 	cut    map[string]bool         // nodes that the others can't reach, and that reach nobody
 	refuse bool                    // alerts can't be sent
+	far    time.Duration           // how long a request and its answer take
 	alerts []string
 	nodes  []*member
 }
@@ -48,6 +49,13 @@ type member struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
+
+	// What this node has of its own, if anything.
+	timing    timing
+	targets   []config.Target
+	notifiers []notify.Notifier
+	alerts    []config.Alert
+	metrics   *metrics.Metrics
 }
 
 var quick = timing{
@@ -71,7 +79,9 @@ func newWorld(t *testing.T, size int, targets ...string) *world {
 	for _, n := range nodes {
 		w.nodes = append(w.nodes, &member{w: w, cfg: config.Cluster{
 			Node: n.Name, Listen: strings.TrimPrefix(n.URL, "http://"), Secret: "0123456789abcdef", DataDir: t.TempDir(), Nodes: nodes,
-		}})
+		}, timing: quick, metrics: metrics.New("test", nil)})
+		m := w.nodes[len(w.nodes)-1]
+		m.notifiers, m.alerts = []notify.Notifier{ear{m}}, []config.Alert{{URL: "http://ear"}}
 	}
 	t.Cleanup(func() {
 		for _, m := range w.nodes {
@@ -118,7 +128,9 @@ func (e ear) Notify(_ context.Context, a notify.Alert) error {
 func (m *member) RoundTrip(r *http.Request) (*http.Response, error) {
 	m.w.mu.Lock()
 	cut := m.w.cut[m.cfg.Node] != m.w.cut[r.Header.Get(headerTo)]
+	far := m.w.far
 	m.w.mu.Unlock()
+	time.Sleep(far)
 	if cut {
 		return nil, errors.New("cut off")
 	}
@@ -142,17 +154,21 @@ func (m *member) start() {
 		}
 		return err == nil
 	})
-	c.timing, c.compact = quick, m.w.compact
+	c.timing, c.compact = m.timing, m.w.compact
 	for _, p := range c.peers {
 		p.client.Transport = m
 	}
-	cfg := &config.Config{Targets: m.w.targets, MaxConcurrent: 10, PublicURL: "http://" + m.cfg.Node, Incidents: config.Incident{FailuresToOpen: 2, SuccessesToResolve: 2}}
+	targets := m.targets
+	if targets == nil {
+		targets = m.w.targets
+	}
+	cfg := &config.Config{Targets: targets, MaxConcurrent: 10, PublicURL: "http://" + m.cfg.Node, Incidents: config.Incident{FailuresToOpen: 2, SuccessesToResolve: 2}}
 	var checkers []check.Checker
-	for _, t := range m.w.targets {
+	for _, t := range targets {
 		checkers = append(checkers, checker{m, t.ID})
 	}
-	mon := monitor.New(cfg, checkers, m.store, metrics.New("test", nil), nil, clock.Real{}, nil)
-	c.Use(mon, []notify.Notifier{ear{m}})
+	mon := monitor.New(cfg, checkers, m.store, m.metrics, nil, clock.Real{}, nil)
+	c.Use(mon, m.notifiers, m.alerts)
 	var ctx context.Context
 	ctx, m.cancel = context.WithCancel(context.Background())
 	m.c, m.done = c, make(chan struct{})
@@ -203,7 +219,12 @@ func (w *world) heard(alert string) int {
 
 func (w *world) eventually(what string, ok func() bool) {
 	w.t.Helper()
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	w.within(20*time.Second, what, ok)
+}
+
+func (w *world) within(limit time.Duration, what string, ok func() bool) {
+	w.t.Helper()
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -424,12 +445,8 @@ func TestAWrongClockOnTheLeaderDoesNotGetIntoTheHistory(t *testing.T) {
 	c := &Cluster{timing: usual, present: map[string]heard{}}
 	now := time.Now()
 	c.present["b"] = heard{at: now, offset: -time.Hour}
-	c.present["c"] = heard{at: now, offset: -time.Hour + time.Second}
-	if off := c.offset(now); off != -time.Hour+time.Second {
+	c.present["c"] = heard{at: now.Add(-time.Hour), offset: -time.Hour + time.Second} // silent, but it had a clock
+	if off := c.offset(); off != -time.Hour+time.Second {
 		t.Errorf("an hour ahead, it uses %s", off)
-	}
-	c.present = map[string]heard{"b": {at: now.Add(-time.Minute), offset: -time.Hour}} // long gone
-	if off := c.offset(now); off != 0 {
-		t.Errorf("alone, it uses %s", off)
 	}
 }

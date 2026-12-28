@@ -8,7 +8,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,18 +85,19 @@ type snapshot struct {
 
 // envelope is what goes over the network.
 type envelope struct {
-	Raft     *raft.Message `json:"raft,omitempty"`
-	Seen     []observation `json:"seen,omitempty"`
-	Presence *presence     `json:"presence,omitempty"`
+	Raft     []*raft.Message `json:"raft,omitempty"`
+	Seen     []observation   `json:"seen,omitempty"`
+	Presence *presence       `json:"presence,omitempty"`
 	// Sent is from a node that sent an alert as the leader and isn't it any more.
-	Sent *sent `json:"sent,omitempty"`
+	Sent []sent `json:"sent,omitempty"`
 }
 
 // presence is what a node says about itself.
 type presence struct {
 	Now     time.Time `json:"now"`
 	Version string    `json:"version"`
-	Targets []string  `json:"targets"`
+	// Targets are the intervals of its targets, by ID.
+	Targets map[string]time.Duration `json:"targets"`
 }
 
 // timing is how long things take; tests are in more of a hurry.
@@ -142,6 +146,7 @@ type Cluster struct {
 	rounds    rounds
 	leading   time.Time // since when; zero on the others
 	judged    time.Time
+	ticked    time.Time
 	knownLead string
 	sending   map[string]*delivery // by alert and notifier
 
@@ -149,13 +154,15 @@ type Cluster struct {
 	monitor   *monitor.Monitor
 	targets   map[string]config.Target
 	notifiers []notify.Notifier
+	keys      []string // of the notifiers, in the log
 	seq       uint64
-	latest    map[string]taken
+	latest    map[string]observation
 	present   map[string]heard
 	seen      map[string]*[]Seen // by target; a new one with each verdict, never changed
 	outbox    []waiting
 	lead      string
 	leadSince time.Time // or since when there is none
+	joining   bool      // it has no history yet, or lost it
 	cutOff    bool      // no leader for so long that the pages should say it
 	alarm     *notify.Alert
 }
@@ -163,11 +170,6 @@ type Cluster struct {
 type incoming struct {
 	from string
 	envelope
-}
-
-type taken struct {
-	observation
-	at time.Time
 }
 
 type heard struct {
@@ -186,6 +188,7 @@ type attempt struct {
 type delivery struct {
 	busy, sent bool
 	tries      int
+	maybe      int // how often there was no answer in time: it may have taken the alert
 	first      time.Time
 	next       time.Time
 }
@@ -214,7 +217,7 @@ func open(cfg config.Cluster, st *store.Store, version string, log *slog.Logger)
 	c := &Cluster{
 		cfg: cfg, version: version, log: log, store: st, disk: d, timing: usual, boot: rand.Text(), compact: compactAfter,
 		in: make(chan incoming, 256), tried: make(chan attempt, 16), peers: map[string]*peer{}, sending: map[string]*delivery{},
-		latest: map[string]taken{}, present: map[string]heard{}, seen: map[string]*[]Seen{}, leadSince: time.Now(),
+		latest: map[string]observation{}, present: map[string]heard{}, seen: map[string]*[]Seen{}, leadSince: time.Now(),
 		replayed: s.snap.Index + uint64(len(s.entries)), applied: s.snap.Index,
 	}
 	if s.snap.Index > 0 {
@@ -227,10 +230,10 @@ func open(cfg config.Cluster, st *store.Store, version string, log *slog.Logger)
 	for _, n := range cfg.Nodes {
 		names = append(names, n.Name)
 		if n.Name != cfg.Node {
-			c.peers[n.Name] = newPeer(cfg.Node, n.Name, n.URL, cfg.Secret)
+			c.peers[n.Name] = newPeer(cfg.Node, n.Name, n.URL, cfg.Secret, c.boot)
 		}
 	}
-	c.node, err = raft.New(raft.Config{ID: cfg.Node, Nodes: names, ElectionTicks: 20, HeartbeatTicks: 3, Random: mathrand.IntN}, s.hard, s.snap, s.entries)
+	c.node, err = raft.New(raft.Config{ID: cfg.Node, Nodes: names, ElectionTicks: 20, HeartbeatTicks: 3, Commit: s.commit, Random: mathrand.IntN}, s.hard, s.snap, s.entries)
 	if err != nil {
 		d.close()
 		return nil, fmt.Errorf("the cluster's log: %w", err)
@@ -240,10 +243,12 @@ func open(cfg config.Cluster, st *store.Store, version string, log *slog.Logger)
 
 // Use sets the monitor and the notifiers, at the start and after a reload. From then on the monitor's
 // results go to the cluster.
-func (c *Cluster) Use(m *monitor.Monitor, notifiers []notify.Notifier) {
+//
+// alerts are the notifiers' configs, in the same order.
+func (c *Cluster) Use(m *monitor.Monitor, notifiers []notify.Notifier, alerts []config.Alert) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.monitor, c.notifiers = m, notifiers
+	c.monitor, c.notifiers, c.keys = m, notifiers, c.notifierKeys(alerts)
 	c.targets = map[string]config.Target{}
 	for _, t := range m.Targets {
 		c.targets[t.Config.ID] = t.Config
@@ -258,8 +263,8 @@ func (c *Cluster) observe(t config.Target, r check.Result) {
 	}
 	c.mu.Lock()
 	c.seq++
-	o := observation{Result: r, Boot: c.boot, Seq: c.seq}
-	c.latest[t.ID] = taken{o, time.Now()}
+	o := observation{Result: r, Boot: c.boot, Seq: c.seq, at: time.Now()}
+	c.latest[t.ID] = o
 	c.mu.Unlock()
 	select {
 	case c.in <- incoming{c.cfg.Node, envelope{Seen: []observation{o}}}:
@@ -268,20 +273,18 @@ func (c *Cluster) observe(t config.Target, r check.Result) {
 }
 
 // now is the time as the nodes together have it: the median of their clocks. One that is wrong would
-// otherwise, as the leader's, put checks into another year.
+// otherwise, as the leader's, put checks into another year. A silent node's still counts, as it was: with
+// two left, there is no telling which one is right.
 func (c *Cluster) now() time.Time {
-	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return now.Add(c.offset(now))
+	return time.Now().Add(c.offset())
 }
 
-func (c *Cluster) offset(now time.Time) time.Duration {
+func (c *Cluster) offset() time.Duration {
 	offsets := []time.Duration{0}
 	for _, h := range c.present {
-		if now.Sub(h.at) < c.timing.silent {
-			offsets = append(offsets, h.offset)
-		}
+		offsets = append(offsets, h.offset)
 	}
 	slices.Sort(offsets)
 	return offsets[(len(offsets)-1)/2]
@@ -302,7 +305,8 @@ func (c *Cluster) Run(stop context.Context) error {
 		nodes[n.Name] = true
 	}
 	server := &http.Server{
-		Handler: receive(c.cfg.Node, c.cfg.Secret, nodes, func(from string, body []byte) error { return c.take(ctx, from, body) }),
+		Handler: &receiver{self: c.cfg.Node, secret: c.cfg.Secret, session: rand.Text(), nodes: nodes, last: map[string]uint64{},
+			take: func(from string, body []byte) error { return c.take(ctx, from, body) }},
 		// Whoever has no secret gets no further than the headers.
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 8 << 10,
 		ErrorLog: slog.NewLogLogger(c.log.Handler(), slog.LevelDebug),
@@ -366,8 +370,13 @@ func (c *Cluster) take(ctx context.Context, from string, body []byte) error {
 	if err := json.Unmarshal(body, &m.envelope); err != nil {
 		return err
 	}
-	if m.Raft != nil && (m.Raft.From != from || m.Raft.To != c.cfg.Node) {
-		return errors.New("it says that another node sent it")
+	for _, r := range m.Raft {
+		if r == nil || r.From != from || r.To != c.cfg.Node {
+			return errors.New("it says that another node sent it")
+		}
+	}
+	for i := range m.Seen {
+		m.Seen[i].at = time.Now().Add(-max(m.Seen[i].Age, 0))
 	}
 	select {
 	case c.in <- m:
@@ -379,19 +388,22 @@ func (c *Cluster) take(ctx context.Context, from string, body []byte) error {
 
 func (c *Cluster) handle(m incoming) {
 	now := time.Now()
-	switch {
-	case m.Raft != nil:
-		c.node.Step(*m.Raft)
-	case m.Presence != nil:
+	for _, r := range m.Raft {
+		c.node.Step(*r)
+	}
+	if m.Presence != nil {
 		c.mu.Lock()
 		if _, known := c.present[m.from]; !known {
 			c.log.Info("node heard for the first time", "node", m.from, "version", m.Presence.Version)
 		}
 		c.present[m.from] = heard{*m.Presence, now, m.Presence.Now.Sub(now)}
 		c.mu.Unlock()
+	}
+	switch {
+	case len(m.Seen)+len(m.Sent) == 0:
 	case c.node.Role() == raft.Leader:
-		if m.Sent != nil {
-			c.propose(record{Sent: m.Sent})
+		for _, s := range m.Sent {
+			c.propose(record{Sent: &s})
 		}
 		for _, o := range m.Seen {
 			c.vote(m.from, o)
@@ -408,35 +420,43 @@ func (c *Cluster) vote(node string, o observation) {
 	if !ok {
 		return // it isn't in this node's config; Status says that they differ
 	}
+	o.Age = o.age()
 	last, _ := c.store.Last(t.ID)
-	c.rounds.add(c.now(), node, o, time.Duration(t.Interval), last.At)
+	interval, _ := c.voters(t, time.Now())
+	c.rounds.add(time.Now(), node, o, interval, c.now().Sub(last.At))
 }
 
-func (c *Cluster) send(to string, e envelope) {
-	body, err := json.Marshal(e)
-	if err != nil {
-		c.log.Error("message not sent", "error", err)
-		return
+func (c *Cluster) send(to string, e envelope) { c.peers[to].send(e) }
+
+// voters are the nodes that are there and check the target, and the longest interval at which one of them
+// does: with a verdict more often than that, some would come too late for every other round.
+func (c *Cluster) voters(t config.Target, now time.Time) (interval time.Duration, names []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	interval, names = time.Duration(t.Interval), []string{c.cfg.Node}
+	for name, h := range c.present {
+		if every, ok := h.Targets[t.ID]; ok && now.Sub(h.at) < c.timing.silent {
+			interval, names = max(interval, every), append(names, name)
+		}
 	}
-	c.peers[to].send(body)
+	return interval, names
 }
 
 func (c *Cluster) sayPresent() {
 	c.mu.Lock()
-	p := presence{Now: time.Now(), Version: c.version, Targets: c.targetIDs()}
+	p := presence{Now: time.Now(), Version: c.version, Targets: c.intervals()}
 	c.mu.Unlock()
 	for name := range c.peers {
 		c.send(name, envelope{Presence: &p})
 	}
 }
 
-func (c *Cluster) targetIDs() []string {
-	ids := make([]string, 0, len(c.targets))
-	for id := range c.targets {
-		ids = append(ids, id)
+func (c *Cluster) intervals() map[string]time.Duration {
+	intervals := map[string]time.Duration{}
+	for id, t := range c.targets {
+		intervals[id] = time.Duration(t.Interval)
 	}
-	slices.Sort(ids)
-	return ids
+	return intervals
 }
 
 // work does what the algorithm asks for: save, send, apply.
@@ -446,27 +466,31 @@ func (c *Cluster) work() error {
 			if r.HardState != nil {
 				c.disk.hard = *r.HardState
 			}
-			if err := c.disk.compact(*r.Snapshot, r.Entries); err != nil {
+			if err := c.disk.compact(*r.Snapshot, r.Entries, c.node.Commit()); err != nil {
 				return fmt.Errorf("saving the cluster's snapshot: %w", err)
 			}
-		} else if err := c.disk.save(r.HardState, r.Entries); err != nil {
+		} else if err := c.disk.save(r.HardState, r.Entries, c.node.Commit()); err != nil {
 			return fmt.Errorf("saving the cluster's log: %w", err)
 		}
 		for _, m := range r.Messages {
 			if m.Type == raft.Install {
 				c.peers[m.To].sendBig(func() []byte {
-					body, _ := json.Marshal(envelope{Raft: &m})
+					body, _ := json.Marshal(envelope{Raft: []*raft.Message{&m}})
 					return body
 				})
 				continue
 			}
-			c.send(m.To, envelope{Raft: &m})
+			c.send(m.To, envelope{Raft: []*raft.Message{&m}})
 		}
 		if r.Snapshot != nil {
 			if err := c.restore(r.Snapshot.Data); err != nil {
 				return fmt.Errorf("the snapshot from %s: %w", c.node.Leader(), err)
 			}
 			c.applied = r.Snapshot.Index
+			c.mu.Lock()
+			m := c.monitor
+			c.mu.Unlock()
+			m.Refresh()
 			c.log.Info("caught up from a snapshot", "from", c.node.Leader(), "entry", c.applied)
 		}
 		for _, e := range r.Committed {
@@ -484,8 +508,12 @@ func (c *Cluster) work() error {
 		if err != nil {
 			return err
 		}
-		if err := c.disk.compact(snap, c.node.Log()); err != nil {
-			return fmt.Errorf("saving the cluster's snapshot: %w", err)
+		if err := c.disk.compact(snap, c.node.Log(), c.node.Commit()); err != nil {
+			if c.disk.file == nil {
+				return fmt.Errorf("saving the cluster's snapshot: %w", err)
+			}
+			// What was there before goes on being valid, only longer (a backup has the file open, say).
+			c.log.Warn("the cluster's log not shortened, later again", "error", err)
 		}
 	}
 	return nil
@@ -614,6 +642,10 @@ func nodeID(name string) string { return "node:" + name }
 // fromTimeToTime is what there is to do at every tick, most of it on the leader. Nothing new begins
 // when the node is about to stop.
 func (c *Cluster) fromTimeToTime(now time.Time, on bool) {
+	if now.Sub(c.ticked) > 40*c.timing.tick && !c.ticked.IsZero() {
+		c.node.StepDown() // this process slept: the others may have another leader, who sent the alerts
+	}
+	c.ticked = now
 	if !on {
 		return
 	}
@@ -647,7 +679,7 @@ func (c *Cluster) noteLeader(now time.Time) {
 	if changed && (lead == "" || c.lead == "") {
 		c.leadSince = now
 	}
-	c.lead = lead
+	c.lead, c.joining = lead, c.node.Joining()
 	cutOff := lead == "" && now.Sub(c.leadSince) >= c.timing.silent
 	if cutOff != c.cutOff {
 		c.cutOff = cutOff
@@ -677,10 +709,9 @@ func (c *Cluster) noteLeader(now time.Time) {
 func (c *Cluster) shareLatest(now time.Time) {
 	var seen []observation
 	c.mu.Lock()
-	for id, t := range c.latest {
-		if target, ok := c.targets[id]; ok && now.Sub(t.at) < time.Duration(target.Interval) {
-			t.Age = now.Sub(t.at)
-			seen = append(seen, t.observation)
+	for id, o := range c.latest {
+		if target, ok := c.targets[id]; ok && now.Sub(o.at) < time.Duration(target.Interval) {
+			seen = append(seen, o)
 		}
 	}
 	c.mu.Unlock()
@@ -694,20 +725,10 @@ func (c *Cluster) closeRounds(real time.Time) {
 	now := c.now()
 	c.mu.Lock()
 	m, targets := c.monitor, c.targets
-	voters := map[string][]string{}
-	for id := range targets {
-		voters[id] = []string{c.cfg.Node}
-	}
-	for name, h := range c.present {
-		if real.Sub(h.at) < c.timing.silent {
-			for _, id := range h.Targets {
-				voters[id] = append(voters[id], name)
-			}
-		}
-	}
 	c.mu.Unlock()
 	for id, t := range targets {
-		votes := c.rounds.close(now, id, time.Duration(t.Interval), time.Duration(t.Timeout), voters[id])
+		interval, voters := c.voters(t, real)
+		votes := c.rounds.close(real, id, interval, time.Duration(t.Timeout), voters)
 		if votes == nil {
 			continue
 		}
@@ -755,7 +776,7 @@ func (c *Cluster) judgeNodes(real time.Time) {
 // dropped: it may be the first with a new config.
 func (c *Cluster) forget(real time.Time) {
 	c.mu.Lock()
-	ids := c.targetIDs()
+	ids := slices.Collect(maps.Keys(c.targets))
 	for _, n := range c.cfg.Nodes {
 		ids = append(ids, nodeID(n.Name))
 		if n.Name == c.cfg.Node {
@@ -766,7 +787,7 @@ func (c *Cluster) forget(real time.Time) {
 			c.mu.Unlock()
 			return
 		}
-		ids = append(ids, h.Targets...)
+		ids = slices.AppendSeq(ids, maps.Keys(h.Targets))
 	}
 	c.mu.Unlock()
 	if slices.ContainsFunc(c.store.IDs(), func(id string) bool { return !slices.Contains(ids, id) }) {
@@ -775,14 +796,17 @@ func (c *Cluster) forget(real time.Time) {
 	}
 }
 
-// notifierKeys names the notifiers for the log: several may have the same name.
-func notifierKeys(notifiers []notify.Notifier) []string {
-	keys, count := make([]string, len(notifiers)), map[string]int{}
-	for i, n := range notifiers {
-		count[n.Name()]++
-		keys[i] = n.Name()
-		if count[n.Name()] > 1 {
-			keys[i] = fmt.Sprintf("%s#%d", n.Name(), count[n.Name()])
+// notifierKeys names the notifiers for the log by all that is in their config: when one is taken out, or
+// they change places, what it has sent must not count for another. A key gives nothing away: only
+// whoever knows the cluster's secret could try out what is in it.
+func (c *Cluster) notifierKeys(alerts []config.Alert) []string {
+	keys := make([]string, len(alerts))
+	for i, a := range alerts {
+		mac := hmac.New(sha256.New, []byte(c.cfg.Secret))
+		fmt.Fprintf(mac, "alert %+v", a)
+		keys[i] = hex.EncodeToString(mac.Sum(nil))[:12]
+		for slices.Contains(keys[:i], keys[i]) {
+			keys[i] += "+" // the same one twice sends twice, as in a single Pulsewatch
 		}
 	}
 	return keys
@@ -792,10 +816,9 @@ func notifierKeys(notifiers []notify.Notifier) []string {
 // was sent. If this node dies in between, the next leader sends it once more: better twice than never.
 func (c *Cluster) deliver(now time.Time) {
 	c.mu.Lock()
-	outbox, notifiers := slices.Clone(c.outbox), c.notifiers
+	outbox, notifiers, keys := slices.Clone(c.outbox), c.notifiers, c.keys
 	page := c.monitor.PublicURL
 	c.mu.Unlock()
-	keys := notifierKeys(notifiers)
 	for key, d := range c.sending { // what is done with
 		id, _, _ := strings.Cut(key, " ")
 		if !d.busy && !slices.ContainsFunc(outbox, func(w waiting) bool { return w.ID == id }) {
@@ -819,7 +842,7 @@ func (c *Cluster) deliver(now time.Time) {
 				d = &delivery{first: now}
 				c.sending[key] = d
 			}
-			if d.tries > 0 && !d.busy && now.Sub(d.first) >= c.timing.giveUp {
+			if d.tries > 0 && !d.busy && (now.Sub(d.first) >= c.timing.giveUp || d.maybe >= 2) {
 				continue // logged each time; nothing more to do
 			}
 			open = true

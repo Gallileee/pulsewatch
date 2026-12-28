@@ -17,7 +17,10 @@ type observation struct {
 	Seq  uint64 `json:"seq"`
 	// Age is how long ago the check ended, for one that is sent again to a new leader.
 	Age time.Duration `json:"age,omitempty"`
+	at  time.Time     // when the check ended, on this node's clock
 }
+
+func (o observation) age() time.Duration { return time.Since(o.at) }
 
 // rounds is where the leader gathers the observations. A round of a target ends with one verdict,
 // once an interval, and every observation counts in one round only: sent twice, or again after a change
@@ -36,18 +39,17 @@ type round struct {
 	closed time.Time               // the last verdict
 }
 
-// add takes an observation at now. closed is the time of the target's last verdict as the history has it.
-func (r *rounds) add(now time.Time, node string, o observation, interval time.Duration, closed time.Time) {
+// add takes an observation at now. since is how long ago the history has the target's last verdict: it
+// counts for one that another leader made. All times here are from the leader's own running clock, so a
+// clock that is wrong, or is set, can't stop the rounds.
+func (r *rounds) add(now time.Time, node string, o observation, interval, since time.Duration) {
 	if r.targets == nil {
 		r.targets = map[string]*round{}
 	}
 	t := r.targets[o.Result.TargetID]
 	if t == nil {
-		t = &round{votes: map[string]check.Result{}, last: map[string]observation{}}
+		t = &round{votes: map[string]check.Result{}, last: map[string]observation{}, closed: now.Add(-max(since, 0))}
 		r.targets[o.Result.TargetID] = t
-	}
-	if closed.After(t.closed) {
-		t.closed = closed
 	}
 	if last, ok := t.last[node]; ok && last.Boot == o.Boot && o.Seq <= last.Seq {
 		return

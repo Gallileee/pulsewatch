@@ -41,16 +41,16 @@ func TestWhatWasSavedIsThereAfterARestart(t *testing.T) {
 		t.Fatalf("a new one isn't empty: %+v", s)
 	}
 	hard := raft.HardState{Term: 2, Vote: "b", Joined: true}
-	must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c")}),
-		d.save(&hard, []raft.Entry{entry(2, 2, "B")}), // replaces 2 and 3
-		d.save(nil, []raft.Entry{entry(3, 2, "C"), entry(4, 2, "D")}), d.close())
+	must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c")}, 0),
+		d.save(&hard, []raft.Entry{entry(2, 2, "B")}, 0), // replaces 2 and 3
+		d.save(nil, []raft.Entry{entry(3, 2, "C"), entry(4, 2, "D")}, 0), d.close())
 	d, s = reopen(t, dir)
 	want := []raft.Entry{entry(1, 1, "a"), entry(2, 2, "B"), entry(3, 2, "C"), entry(4, 2, "D")}
 	if s.hard != hard || !reflect.DeepEqual(s.entries, want) {
 		t.Fatalf("got %+v", s)
 	}
 	snap := raft.Snapshot{Index: 3, Term: 2, Data: []byte("abc")}
-	must(t, d.compact(snap, want[3:]), d.save(nil, []raft.Entry{entry(5, 2, "E")}), d.close())
+	must(t, d.compact(snap, want[3:], 0), d.save(nil, []raft.Entry{entry(5, 2, "E")}, 0), d.close())
 	_, s = reopen(t, dir)
 	if s.hard != hard || !reflect.DeepEqual(s.snap, snap) || !reflect.DeepEqual(s.entries, []raft.Entry{want[3], entry(5, 2, "E")}) {
 		t.Errorf("after a snapshot: %+v", s)
@@ -61,9 +61,9 @@ func TestWhatWasSavedIsThereAfterARestart(t *testing.T) {
 func TestACrashAtAnyByte(t *testing.T) {
 	dir := t.TempDir()
 	d, _ := reopen(t, dir)
-	must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a")}))
+	must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a")}, 0))
 	whole, err := os.ReadFile(d.logPath())
-	must(t, err, d.save(&raft.HardState{Term: 2}, []raft.Entry{entry(2, 2, "b")}), d.close())
+	must(t, err, d.save(&raft.HardState{Term: 2}, []raft.Entry{entry(2, 2, "b")}, 0), d.close())
 	all, err := os.ReadFile(d.logPath())
 	must(t, err)
 	for size := len(whole); size <= len(all); size++ {
@@ -76,7 +76,7 @@ func TestACrashAtAnyByte(t *testing.T) {
 			t.Fatalf("%d of %d bytes: %+v", size, len(all), s)
 		}
 		// It goes on after the cut.
-		must(t, again.save(nil, []raft.Entry{entry(uint64(len(s.entries))+1, 3, "next")}), again.close())
+		must(t, again.save(nil, []raft.Entry{entry(uint64(len(s.entries))+1, 3, "next")}, 0), again.close())
 		last, s, err := openDisk(dir)
 		must(t, err, last.close())
 		if s.entries[len(s.entries)-1].Term != 3 {
@@ -94,15 +94,15 @@ func TestACrashAfterASnapshotThatReplacedTheLog(t *testing.T) {
 	}{{1, 2}, {3, 0}} {
 		dir := t.TempDir()
 		d, _ := reopen(t, dir)
-		must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c"), entry(4, 1, "d")}))
+		must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c"), entry(4, 1, "d")}, 0))
 		old, err := os.ReadFile(d.logPath())
-		must(t, err, d.compact(raft.Snapshot{Index: 2, Term: c.term}, nil), d.close(), os.WriteFile(d.logPath(), old, 0o600))
+		must(t, err, d.compact(raft.Snapshot{Index: 2, Term: c.term}, nil, 0), d.close(), os.WriteFile(d.logPath(), old, 0o600))
 		again, s := reopen(t, dir)
 		if len(s.entries) != c.want {
 			t.Errorf("snapshot of term %d: %+v are left", c.term, s.entries)
 		}
 		// What is saved next follows the snapshot, and is there after another start.
-		must(t, again.save(nil, []raft.Entry{entry(3, 4, "new")}), again.close())
+		must(t, again.save(nil, []raft.Entry{entry(3, 4, "new")}, 0), again.close())
 		if _, s := reopen(t, dir); len(s.entries) != 1 || s.entries[0].Term != 4 {
 			t.Errorf("snapshot of term %d, later: %+v", c.term, s.entries)
 		}
@@ -112,7 +112,7 @@ func TestACrashAfterASnapshotThatReplacedTheLog(t *testing.T) {
 func TestDamageStopsTheNode(t *testing.T) {
 	dir := t.TempDir()
 	d, _ := reopen(t, dir)
-	must(t, d.save(nil, []raft.Entry{entry(1, 1, "aaaa")}), d.save(nil, []raft.Entry{entry(2, 1, "b")}), d.close())
+	must(t, d.save(nil, []raft.Entry{entry(1, 1, "aaaa")}, 0), d.save(nil, []raft.Entry{entry(2, 1, "b")}, 0), d.close())
 	good, err := os.ReadFile(d.logPath())
 	must(t, err)
 	bad := bytes.Clone(good)
@@ -132,9 +132,9 @@ func TestDamageStopsTheNode(t *testing.T) {
 func TestACrashBetweenTheSnapshotAndTheNewLog(t *testing.T) {
 	dir := t.TempDir()
 	d, _ := reopen(t, dir)
-	must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c")}))
+	must(t, d.save(&raft.HardState{Term: 1}, []raft.Entry{entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c")}, 0))
 	old, err := os.ReadFile(d.logPath())
-	must(t, err, d.compact(raft.Snapshot{Index: 2, Term: 1}, []raft.Entry{entry(3, 1, "c")}), d.close(), os.WriteFile(d.logPath(), old, 0o600))
+	must(t, err, d.compact(raft.Snapshot{Index: 2, Term: 1}, []raft.Entry{entry(3, 1, "c")}, 0), d.close(), os.WriteFile(d.logPath(), old, 0o600))
 	_, s := reopen(t, dir)
 	if s.snap.Index != 2 || !reflect.DeepEqual(s.entries, []raft.Entry{entry(3, 1, "c")}) {
 		t.Errorf("got %+v", s)
@@ -175,7 +175,7 @@ func TestTheDiskAgainstAList(t *testing.T) {
 				}
 				want.hard.Term = term
 				want.entries = append(want.entries[:keep:keep], add...)
-				must(t, d.save(&want.hard, add))
+				must(t, d.save(&want.hard, add, 0))
 			case kind < 8 || len(want.entries) == 0:
 				check(step, "a restart")
 			default:
@@ -189,7 +189,7 @@ func TestTheDiskAgainstAList(t *testing.T) {
 					snap.Index, snap.Term, rest = snap.Index+uint64(r.Intn(3)), term, nil
 				}
 				want.snap, want.entries = snap, rest
-				must(t, d.compact(snap, rest))
+				must(t, d.compact(snap, rest, 0))
 				if r.Intn(2) == 0 {
 					must(t, d.close(), os.WriteFile(d.logPath(), old, 0o600))
 					d, _ = reopen(t, dir)

@@ -78,7 +78,7 @@ func (r *runner) monitorFor(cfg *config.Config, checkers []check.Checker) *monit
 	mon := monitor.New(cfg, checkers, r.store, r.metrics, r.dispatcher, r.clock, r.log)
 	mon.Broker = r.broker // open event streams carry on across reloads
 	if r.cluster != nil {
-		r.cluster.Use(mon, r.dispatcher.Notifiers)
+		r.cluster.Use(mon, r.dispatcher.Notifiers, cfg.Alerts)
 	}
 	return mon
 }
