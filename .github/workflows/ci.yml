@@ -124,7 +124,7 @@ jobs:
       # own Chrome: installing a browser took between half a minute and four.
       - name: screenshot of the dashboard
         run: |
-          npx -y playwright@1.66.0 screenshot --channel chrome --viewport-size "1440, 1450" \
+          npx -y playwright@1.66.0 screenshot --channel chrome --viewport-size "1440, 1700" \
             --wait-for-timeout 8000 "http://localhost:3000/d/pulsewatch/pulsewatch?kiosk&from=now-5m&to=now" grafana.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

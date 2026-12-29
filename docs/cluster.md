@@ -57,6 +57,28 @@ is the status page. [examples/cluster](../examples/cluster) runs three on one ma
 An alert that no server takes is tried again for an hour, and then given up. If the server only doesn't answer in
 time, it may have taken it, and then the leader stops after four tries, as a single Pulsewatch does.
 
+## Heartbeats
+
+A cron job calls any one node ([Heartbeats](../README.md#heartbeats)). To go on when that one is away, let it try
+the next:
+
+```bash
+ping() { curl -fsS -m 10 --retry 2 --retry-connrefused -H @/etc/pulsewatch-backup "https://$1/ping/nightly-backup/$2"; }
+/usr/local/bin/backup.sh; code=$?
+ping prague.example.com $code || ping frankfurt.example.com $code || ping helsinki.example.com $code
+```
+
+- **The answer `ok` means that a majority of the nodes has the call,** so it can't get lost any more. The node
+  hands it to the leader, who puts it into the log. If the leader dies on the way, the node hands it to the next one;
+  should it get into the log twice, it counts once.
+- **A node without a majority answers 503** and remembers nothing, so the job tries again there or goes to
+  another one. While a new leader is chosen, a call waits, up to 8 seconds.
+- **The leader alone judges the jobs,** by what is in the log: the other nodes asked nobody, so there is
+  nothing to vote about, and the card shows no locations.
+- **While there was no majority,** no node took calls. That time doesn't count against a job, as if a
+  single Pulsewatch had been off.
+- `period` and `grace` should be the same in every config; while they differ, the page says so.
+
 ## Security
 
 The nodes talk over HTTP. Every message is signed with the secret (HMAC-SHA256 over the sender, the
@@ -74,6 +96,8 @@ The names of the nodes are public, on the status page. Their addresses aren't.
   has it any more.
 - **A new version:** update one node after another. If a version ever changes the log's format, its notes
   say so; an older node stops rather than misread it.
+- **The first heartbeat:** update every node to a version that knows them first. An older one stops when it finds a
+  call in the log.
 - **More or fewer nodes:** one at a time. Stop all, change `nodes` in every file, and start them. A new node
   starts empty and catches up; wait until it shows the history before you add another.
 - **A node lost its disk:** start it with an empty `data_dir`. It gets the history from the leader and doesn't

@@ -77,6 +77,16 @@ targets:
   #   host: db.example.com:5432
   #   degraded_after: 500ms
 
+  # A cron job that calls after each run; silence is an outage. In the crontab:
+  #   0 2 * * *  backup.sh; curl -fsS -m 10 --retry 7 --retry-connrefused -H @/etc/pulsewatch-backup https://status.example.com/ping/nightly-backup/$?
+  # where the file has the line "Authorization: Bearer <the secret>".
+  # - name: Nightly backup
+  #   type: heartbeat
+  #   period: 24h                 # how often it runs
+  #   grace: 1h                   # how late it may be
+  #   max_run: 2h                 # optional: a run that began (/start) must end within it
+  #   secret: ${BACKUP_SECRET}    # openssl rand -hex 24; or secret_file: /run/secrets/backup
+
   # With the Compose alerts profile: are the Prometheus alerts being delivered? Asks Prometheus
   # for an Alertmanager that is up, and gets nothing while PulsewatchNotificationsFailing fires,
   # Alertmanager is down or Prometheus is. Pulsewatch then alerts through its own channel (alerts,

@@ -1,5 +1,24 @@
 # Progress log
 
+## 2026-12-29: heartbeats
+
+Plan: docs/plans/2026-12-29-heartbeats.md. For users: the README's Heartbeats, docs/cluster.md.
+
+- `internal/heartbeat`: `State.Apply`, `Judge` and `Excuse` are plain functions of state, config and time. `Excuse` is
+  the hard part: which silence isn't the job's fault. Its simulation (500 seeds, 5,000 tried) found that maintenance with
+  a gap inside it, and one that runs into a gap, still blamed the job.
+- A ping goes to the store (and to the disk before the answer); the target's loop is woken and judges. The
+  verdict takes the way of any other, `monitor.Judge` and `Accept`, with one failure opening an incident.
+- `check.Pending` is a new status: no `pulsewatch_up`, not in the uptime, not seen by the incident tracker.
+- Cluster: `internal/cluster/heartbeat.go`. Pings are log entries of version 3. The leader doesn't judge a target
+  while an entry about it is on its way, or it would say "down" right after the ping.
+- Time is compared by the wall clock (`Round(0)`): the running one stands still while a machine sleeps.
+
+Next steps:
+1. Handing over the leadership at a normal stop, so an update of the leader has no gap of 2-4 seconds.
+2. A cron expression instead of `period`, to notice a run at the wrong time (needs a parser, or a small one of
+   our own).
+
 ## 2026-12-28: several Pulsewatches as one
 
 Plan: docs/plans/2026-12-28-cluster.md. For users: docs/cluster.md.

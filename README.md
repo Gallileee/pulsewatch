@@ -1,7 +1,7 @@
 # Pulsewatch
 
 An uptime monitor and status page in Go. It checks websites, JSON health endpoints, TLS
-certificates, DNS names and TCP ports on a schedule, keeps 90 days of history, opens an incident when something stays down, sends an
+certificates, DNS names and TCP ports on a schedule, notices when a cron job stops calling, keeps 90 days of history, opens an incident when something stays down, sends an
 alert to Discord, Slack or any webhook, and serves a public status page that updates itself
 live. One binary, one YAML file, Prometheus metrics included. Several of them in different places
 can work [as one](docs/cluster.md), so it doesn't go down with the machine it runs on.
@@ -49,6 +49,8 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   - **DNS:** resolve a name, optionally to one of `expect_addresses`.
   - **TCP:** connect to `host:port`, for what doesn't speak HTTP: a database, a mail server. It
     sends nothing, so it says that the port is open, not that the service behind it works.
+  - **Heartbeats:** the other way round, for a cron job or a backup, which has no address to ask. The job
+    calls Pulsewatch after each run, and silence is an outage. See [Heartbeats](#heartbeats).
     `degraded_after` applies to the time it takes to connect.
 - **Schedule:** each target runs at its own interval (at least 5 s), with a timeout. The
   targets start spread over their interval, and at most `max_concurrent` checks run at once.
@@ -152,7 +154,9 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
     `pulsewatch_incident_open`, `pulsewatch_maintenance`,
     `pulsewatch_tls_cert_expiry_timestamp_seconds`,
     `pulsewatch_last_check_timestamp_seconds` (when the latest check finished, Unix time) and
-    `pulsewatch_check_interval_seconds` (the configured interval). `pulsewatch_up` is 0 for a
+    `pulsewatch_check_interval_seconds` (the configured interval), and for heartbeats
+    `pulsewatch_heartbeat_last_ping_timestamp_seconds`, `pulsewatch_heartbeat_deadline_timestamp_seconds` and
+    `pulsewatch_heartbeat_run_duration_seconds`. `pulsewatch_up` is 0 for a
     failure during maintenance too, so an alert rule can say `pulsewatch_up == 0 unless
     on(target) pulsewatch_maintenance == 1`.
   - **Prometheus alert rules:** [examples/prometheus/rules.yml](examples/prometheus/rules.yml)
@@ -261,6 +265,12 @@ targets:
     type: tcp
     host: db.example.com:5432    # the port is required
     degraded_after: 500ms        # optional, for http and tcp
+  - name: Nightly backup
+    type: heartbeat              # it calls /ping/nightly-backup by itself
+    period: 24h                  # how often it runs
+    grace: 1h                    # how late it may be (default: a tenth of the period, 1m to 1h)
+    max_run: 2h                  # optional: how long a run may take, if the job also calls /start
+    secret: ${BACKUP_SECRET}     # or secret_file: /run/secrets/backup
 maintenance:
   - title: Database upgrade
     start: 2026-11-24T22:00:00Z    # RFC 3339 with a zone (Z or +01:00)
@@ -290,6 +300,105 @@ $ pulsewatch -check-config -config pulsewatch.yaml
 pulsewatch: reading the config: line 14: unknown key "intervall"; did you mean "interval"?
 line 15: unknown key "tpye"; did you mean "type"?
 ```
+
+## Heartbeats
+
+A job without an address of its own calls Pulsewatch when it is done. If the call doesn't come within
+`period` and `grace` of the last one, or says that the job failed, the target is down: an incident, an alert,
+the page and the feed, as for any other target.
+
+![Two heartbeats on the status page: a backup that is fine, and an export that reported a failure](docs/heartbeats.png)
+
+```yaml
+targets:
+  - name: Nightly backup
+    type: heartbeat
+    period: 24h
+    grace: 1h
+    secret: ${BACKUP_SECRET}     # openssl rand -hex 24
+```
+
+`pulsewatch -check-config` shows the path to call, which is made from the name. GET and POST both work:
+
+| Call | Says |
+| --- | --- |
+| `/ping/nightly-backup` | a run went well |
+| `/ping/nightly-backup/start` | a run begins (optional: the page then shows how long runs take, and `max_run` works) |
+| `/ping/nightly-backup/fail` | a run failed |
+| `/ping/nightly-backup/$?` | the exit code: 0 is well, 1 to 255 a failure |
+
+The secret goes into a header, `Authorization: Bearer <secret>`, never into the address, which ends up in the
+logs of proxies and in chats, where link previews open it. For a tool that only takes a URL, write
+`https://:<secret>@status.example.com/ping/nightly-backup`: it sends the secret as a password in a header. Use
+HTTPS, with a proxy in front of Pulsewatch, unless the network is yours.
+
+**cron:** put the header into a file that only the job's user can read, so it isn't in the list of processes
+either (`-H @file` needs curl 7.55):
+
+```bash
+echo "Authorization: Bearer $BACKUP_SECRET" > /etc/pulsewatch-backup && chmod 600 /etc/pulsewatch-backup
+```
+
+```
+0 2 * * *  /usr/local/bin/backup.sh; curl -fsS -m 10 --retry 7 --retry-connrefused -H @/etc/pulsewatch-backup https://status.example.com/ping/nightly-backup/$?
+```
+
+With `--retry 7`, curl keeps trying for about two minutes, so a restart of Pulsewatch loses no call. What is sent
+as the body (`--data-binary @-`, for instance the end of the job's output) goes to Pulsewatch's log, up
+to 500 characters, and is never published.
+
+**A systemd timer:** in the service that the timer starts. `ExecStopPost` runs after a crash or a
+timeout, too.
+
+```ini
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/curl -fsS -m 10 -H @/etc/pulsewatch-backup https://status.example.com/ping/nightly-backup/start
+ExecStart=/usr/local/bin/backup.sh
+ExecStopPost=-/bin/sh -c 'if [ "$$SERVICE_RESULT" = success ]; then r=0; else r=fail; fi; \
+  exec curl -fsS -m 10 --retry 7 --retry-connrefused -H @/etc/pulsewatch-backup https://status.example.com/ping/nightly-backup/$$r'
+```
+
+**GitHub Actions:** as the last step of a scheduled workflow, which GitHub may start late or, after 60 days
+without activity, not at all.
+
+```yaml
+      - name: Tell Pulsewatch
+        if: always()
+        env:
+          SECRET: ${{ secrets.BACKUP_SECRET }}
+          RESULT: ${{ job.status == 'success' && '0' || 'fail' }}
+        run: >-
+          curl -fsS -m 10 --retry 7 --retry-connrefused -H "Authorization: Bearer $SECRET"
+          "https://status.example.com/ping/nightly-backup/$RESULT"
+```
+
+How it is judged:
+
+- **Before the first call** the target is "waiting for the first ping": not down, and not in the uptime. It
+  stays so until the job calls, so look at the page once after you set a job up.
+- **Late, but within the grace,** it is still up; the page says that it is late. A run that takes a little longer
+  than yesterday's is no news.
+- **After that, or after a failure,** it is down at once. `failures_to_open` is for hiccups of a network, and
+  doesn't apply. One good call brings it back.
+- **A `start` doesn't count as a sign of life:** a job that hangs every night is down although it starts every
+  night.
+- **While Pulsewatch was off** (or its machine asleep) for more than 3 minutes, a call may have been lost. If one could have been due in that
+  time, the job gets until its next run: `period` and `grace` from when Pulsewatch is back. So a restart raises no
+  false alarm, but a job that died in that very time is noticed one run later. What was down before stays down.
+- **Planned maintenance** works in the same way: a run that was left out because of it, or failed in it, is
+  forgiven, and the next one counts.
+- **Shorten the `period`,** and the job has the new time from the reload on. A new name is a new target,
+  with a new path.
+- **Uptime** is the share of time that the job was fine, not of its runs. A period is a plain length of
+  time: for a job that runs on weekdays only, it has to last over the weekend (`72h`).
+
+An answer of `200 ok` means that the call is on the disk, if there is a `data_file` (in a cluster, on a majority of the nodes); `503` means
+try again, and curl does. `404` is for a wrong secret and an unknown target alike. A target takes 10 calls at once and
+then one in 3 seconds; more get `429`. Pulsewatch keeps only the secret's SHA-256, so it can't get into a page, a log or
+the history.
+
+`-once` refuses a config with heartbeats: nobody is there to be called.
 
 ## Running it
 
@@ -449,7 +558,9 @@ The **demo** (`-demo`) runs a small local service that misbehaves on purpose:
 - one fails a quarter of the time, which is not enough for an incident;
 - one has an outage every 6 minutes, so incidents open, alerts would go out and they resolve;
 - one answers JSON, checked with `expect_json`;
-- and the service's port is checked with `tcp`.
+- the service's port is checked with `tcp`;
+- and two jobs call by themselves: a backup every minute, which tells when it starts and ends, and an export
+  that fails and falls silent for half of every 6 minutes.
 
 The page starts with a generated week of good checks, so that the bars and the response times
 have something to show. The checks since the start are real.
@@ -464,6 +575,7 @@ next evening, and one for the outage endpoint ended two days before (it's in the
 | --- | --- |
 | `internal/config` | YAML (strict: unknown keys are errors), defaults, `${ENV}` in values, validation. |
 | `internal/check` | The HTTP (text and JSON), TLS, DNS and TCP checks; a result is up, degraded or down (or maintenance), with a message. |
+| `internal/heartbeat` | What a job said, whether it is late, and what doesn't count against it: plain functions of the state and the time. |
 | `internal/incident` | A small state machine per target: failure and success streaks, incidents. |
 | `internal/store` | Recent checks, hourly totals and response-time histograms; uptime and daily bars; atomic JSON save and a journal of the changes. |
 | `internal/monitor` | One goroutine per target, a semaphore for concurrency, and the event broker for live updates. |
@@ -473,7 +585,7 @@ next evening, and one for the outage endpoint ended two days before (it's in the
 | `internal/raft` | The Raft consensus algorithm as a pure state machine, tested by simulating thousands of failing clusters. |
 | `internal/cluster` | Several Pulsewatches as one: signed messages, a synced log, a majority's verdicts, alerts that survive a node. |
 | `internal/clock` | Real and fake clocks, so tests move time instead of sleeping. |
-| `internal/demo` | The misbehaving demo service. |
+| `internal/demo` | The misbehaving demo service, and jobs that call. |
 
 Some decisions:
 
@@ -518,6 +630,10 @@ Some decisions:
   to the same history, and there is one code path. The consensus algorithm has no clocks, files or
   sockets of its own, so a test can run it through every fault at once and repeat a failure from
   its seed. More in [docs/cluster.md](docs/cluster.md#how-it-works).
+- **A lost call is never held against the job.** After a gap Pulsewatch can't tell a dead job from one that called
+  in vain, and one false alarm a week teaches people to ignore the true ones. So it waits for one more run.
+  A test runs 500 made-up jobs, each through its own mix of restarts, long gaps and maintenance, and checks that a good
+  one is never down and a dead one always noticed. It found two mistakes in the first version.
 - **Only one dependency,** `gopkg.in/yaml.v3`. Everything else is the standard library.
 
 ## Development
@@ -576,6 +692,8 @@ show is on every rule, every rule links to the status page). The workflow itself
 - Response times are of good checks only: a timeout would say more about `timeout` than about the
   target. Percentiles are within 5 %. After an update from v0.10.0 or older the chart begins with
   the first checks, since older history files have only sums.
+- A heartbeat has a period, not a cron schedule: a job that should run at 2:00 and runs at 14:00 is only noticed
+  as late. Two runs of one job at the same time are taken for one.
 - `expect_json` can't reach a key with a dot in it, or look for a value in every item of an array.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).
 - Email alerts are plain text, one email per incident change, sent with `AUTH PLAIN` only
