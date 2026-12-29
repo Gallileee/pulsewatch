@@ -72,6 +72,11 @@ func (s *Store) Merge(older []byte, at time.Time) ([]incident.Incident, error) {
 			s.trackers[id] = state
 		}
 	}
+	for id, state := range old.heartbeats {
+		if s.heartbeats[id].First.IsZero() { // else the job has called this one since
+			s.heartbeats[id] = state
+		}
+	}
 	for _, w := range old.announced { // so its end is announced, and its start isn't again
 		if !slices.ContainsFunc(s.announced, func(x notify.Window) bool { return x.Title == w.Title && x.Start.Equal(w.Start) }) {
 			s.announced = append(s.announced, w)

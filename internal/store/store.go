@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
+	"github.com/Gallileee/pulsewatch/internal/heartbeat"
 	"github.com/Gallileee/pulsewatch/internal/incident"
 	"github.com/Gallileee/pulsewatch/internal/notify"
 )
@@ -71,7 +72,9 @@ type Store struct {
 	incidents []incident.Incident // oldest first
 	trackers  map[string]incident.State
 	announced []notify.Window
-	revision  uint64
+	// heartbeats is what the jobs that call Pulsewatch said, by target.
+	heartbeats map[string]heartbeat.State
+	revision   uint64
 
 	saving           sync.Mutex // one save at a time; taken before mu
 	journal          string     // the ID of the journal that SaveChanges adds to; "" for none
@@ -100,7 +103,29 @@ func (s *Store) TargetRevision(id string) uint64 {
 
 // New returns an empty store.
 func New() *Store {
-	return &Store{series: map[string]*Series{}, trackers: map[string]incident.State{}, unsavedIncidents: map[string]bool{}}
+	return &Store{series: map[string]*Series{}, trackers: map[string]incident.State{}, heartbeats: map[string]heartbeat.State{}, unsavedIncidents: map[string]bool{}}
+}
+
+// Signal applies what a job said, or an excuse for it.
+func (s *Store) Signal(id string, sig heartbeat.Signal) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revision++
+	s.heartbeats[id] = s.heartbeats[id].Apply(sig)
+}
+
+// HasHeartbeats is whether any job ever called.
+func (s *Store) HasHeartbeats() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.heartbeats) > 0
+}
+
+// Heartbeat is what is known of a job; the zero State if it never called.
+func (s *Store) Heartbeat(id string) heartbeat.State {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.heartbeats[id]
 }
 
 // SetTracker keeps a target's incident tracker state.
@@ -164,11 +189,11 @@ func (s *Store) Record(r check.Result) {
 	case check.Degraded:
 		h.Degraded++
 	}
-	if r.Status != check.Maintenance {
+	if r.Status != check.Maintenance && r.Status != check.Pending {
 		h.Checks++
 		h.LatencyMs += ms
 	}
-	if r.Status == check.Up || r.Status == check.Degraded {
+	if (r.Status == check.Up || r.Status == check.Degraded) && !r.Heartbeat {
 		if h.Latencies == nil {
 			h.Latencies = Latencies{}
 		}
@@ -354,6 +379,11 @@ func (s *Store) Forget(keep []string, now time.Time) []incident.Incident {
 			delete(s.trackers, id)
 		}
 	}
+	for id := range s.heartbeats {
+		if !slices.Contains(keep, id) {
+			delete(s.heartbeats, id)
+		}
+	}
 	var closed []incident.Incident
 	for i := range s.incidents {
 		inc := &s.incidents[i]
@@ -375,6 +405,8 @@ type file struct {
 	Incidents []incident.Incident       `json:"incidents"`
 	Trackers  map[string]incident.State `json:"trackers,omitempty"`
 	Announced []notify.Window           `json:"announced,omitempty"`
+	// Heartbeats aren't known to versions up to v0.13.0, which drop them.
+	Heartbeats map[string]heartbeat.State `json:"heartbeats,omitempty"`
 	// Journal is the ID of the journal that belongs to this file (see SaveChanges).
 	Journal string `json:"journal,omitempty"`
 }
@@ -390,7 +422,7 @@ func (s *Store) Save(path string) error {
 // save writes the whole store as the start of a journal. Hold saving.
 func (s *Store) save(path, journal string) error {
 	s.mu.Lock()
-	data, err := json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers, Announced: s.announced, Journal: journal})
+	data, err := json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers, Announced: s.announced, Heartbeats: s.heartbeats, Journal: journal})
 	s.saved(journal, 0)
 	s.mu.Unlock()
 	if err == nil {
@@ -455,7 +487,7 @@ func Load(path string) (*Store, error) {
 func (s *Store) Encode() ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers, Announced: s.announced})
+	return json.Marshal(file{Version: fileVersion, Series: s.series, Incidents: s.incidents, Trackers: s.trackers, Announced: s.announced, Heartbeats: s.heartbeats})
 }
 
 // Replace puts what Encode gave in place of everything in the store.
@@ -469,6 +501,7 @@ func (s *Store) Replace(data []byte) error {
 	next.revision = s.revision + 1 // it only grows
 	next.finish()
 	s.series, s.incidents, s.trackers, s.announced, s.revision = next.series, next.incidents, next.trackers, next.announced, next.revision
+	s.heartbeats = next.heartbeats
 	s.journal = ""
 	return nil
 }
@@ -479,6 +512,9 @@ func (s *Store) IDs() []string {
 	defer s.mu.RUnlock()
 	ids := slices.Collect(maps.Keys(s.series))
 	for id := range s.trackers {
+		ids = append(ids, id)
+	}
+	for id := range s.heartbeats {
 		ids = append(ids, id)
 	}
 	for _, inc := range s.incidents {
@@ -506,6 +542,9 @@ func decode(data []byte) (*Store, file, error) {
 	}
 	for id, state := range f.Trackers {
 		s.trackers[id] = state
+	}
+	for id, state := range f.Heartbeats {
+		s.heartbeats[id] = state
 	}
 	s.incidents = f.Incidents
 	s.announced = f.Announced

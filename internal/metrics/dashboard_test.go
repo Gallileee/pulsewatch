@@ -95,10 +95,12 @@ func allPanels(panels []dashboardPanel) []dashboardPanel {
 // every kind with every series filled in.
 func exported(t *testing.T) (names, labels map[string]bool) {
 	t.Helper()
-	m := New("v1", []Target{{ID: "web", Name: "Web", Type: "http"}, {ID: "cert", Name: "Cert", Type: "tls"}})
+	m := New("v1", []Target{{ID: "web", Name: "Web", Type: "http"}, {ID: "cert", Name: "Cert", Type: "tls"}, {ID: "job", Name: "Job", Type: "heartbeat"}})
 	expiry := time.Now().Add(30 * 24 * time.Hour)
 	m.Observe(check.Result{TargetID: "web", Status: check.Degraded, Latency: time.Second})
 	m.Observe(check.Result{TargetID: "cert", Status: check.Up, Latency: time.Millisecond, CertExpiry: &expiry})
+	m.Observe(check.Result{TargetID: "job", Status: check.Up, Heartbeat: true})
+	m.SetHeartbeat("job", Heartbeat{LastPing: time.Now(), Deadline: expiry, Run: time.Second})
 	m.SetIncident("web", true)
 	m.SetMaintenance("web", true)
 	var b strings.Builder

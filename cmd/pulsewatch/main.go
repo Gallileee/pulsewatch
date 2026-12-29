@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -75,6 +76,17 @@ targets:
     type: tcp
     host: ${PULSEWATCH_DEMO_HOST}
     interval: 10s
+  - name: Nightly backup
+    type: heartbeat
+    period: 1m
+    grace: 30s
+    max_run: 1m
+    secret: ${PULSEWATCH_DEMO_SECRET}
+  - name: Invoice export
+    type: heartbeat
+    period: 30s
+    grace: 15s
+    secret: ${PULSEWATCH_DEMO_SECRET}
 `
 
 func main() {
@@ -126,6 +138,9 @@ func run() error {
 		if err := os.Setenv("PULSEWATCH_DEMO_HOST", strings.TrimPrefix(baseURL, "http://")); err != nil {
 			return err
 		}
+		if err := os.Setenv("PULSEWATCH_DEMO_SECRET", rand.Text()); err != nil {
+			return err
+		}
 		cfg, err = config.Parse([]byte(demoConfig))
 		if err != nil {
 			return err
@@ -137,6 +152,14 @@ func run() error {
 	}
 	if *listen != "" {
 		cfg.Listen = *listen
+	}
+
+	if *once {
+		for _, t := range cfg.Targets {
+			if t.Type == config.TypeHeartbeat {
+				return fmt.Errorf("target %q is a heartbeat, and -once can't hear pings: watch it with a Pulsewatch that keeps running", t.Name)
+			}
+		}
 	}
 
 	st := store.New()
@@ -171,10 +194,15 @@ func run() error {
 	}
 	if *demoMode {
 		var ids []string
+		heartbeats := map[string]bool{}
 		for _, t := range cfg.Targets {
 			ids = append(ids, t.ID)
+			heartbeats[t.ID] = t.Type == config.TypeHeartbeat
 		}
 		for _, r := range demo.History(ids, "search-api", time.Now()) {
+			if heartbeats[r.TargetID] {
+				r = check.Result{TargetID: r.TargetID, At: r.At, Status: check.Up, Message: "the last run went well", Heartbeat: true}
+			}
 			st.Record(r)
 		}
 	}
@@ -201,6 +229,10 @@ func run() error {
 		}
 		return next, err
 	}
+	if *demoMode {
+		// The demo's jobs, which call this Pulsewatch as a cron job would.
+		go demo.Jobs(ctx, "http://"+localAddr(cfg.Listen)+"/ping/", os.Getenv("PULSEWATCH_DEMO_SECRET"))
+	}
 	return listenAndRun(ctx, r, reloads, load)
 }
 
@@ -222,6 +254,11 @@ func describeConfig(w io.Writer, path string) error {
 	}
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, t := range cfg.Targets {
+		if t.Type == config.TypeHeartbeat {
+			fmt.Fprintf(table, "  %s\t%s\texpected every %s, up to %s late, at /ping/%s\n", t.Name, t.Type,
+				web.Length(time.Duration(t.Period)), web.Length(time.Duration(t.Grace)), t.ID)
+			continue
+		}
 		fmt.Fprintf(table, "  %s\t%s\tevery %s\n", t.Name, t.Type, notify.Duration(time.Duration(t.Interval)))
 	}
 	return table.Flush()
@@ -267,6 +304,13 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 		go func() { clusterErr <- r.cluster.Run(clusterCtx) }()
 	}
 	if dataFile != "" {
+		if r.store.HasHeartbeats() {
+			// What the jobs were excused for at the start: one that crashes within a minute, again and again,
+			// would otherwise begin with the same excuse each time.
+			if err := r.store.SaveChanges(dataFile); err != nil {
+				log.Error("saving the history", "error", err)
+			}
+		}
 		go saveLoop(ctx, r.store, dataFile, log)
 	}
 
@@ -368,6 +412,15 @@ func demoMaintenance(now time.Time) []config.Maintenance {
 			End: config.Time{Time: evening.Add(-47 * time.Hour)}, Targets: []string{"Reports"}, TargetIDs: []string{"reports"},
 		},
 	}
+}
+
+// localAddr is where this machine reaches a server that listens on listen.
+func localAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if ip := net.ParseIP(host); err != nil || (host != "" && (ip == nil || !ip.IsUnspecified())) {
+		return listen
+	}
+	return net.JoinHostPort("127.0.0.1", port)
 }
 
 func displayAddr(listen string) string {

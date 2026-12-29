@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"github.com/Gallileee/pulsewatch/internal/clock"
 	"github.com/Gallileee/pulsewatch/internal/cluster"
 	"github.com/Gallileee/pulsewatch/internal/config"
+	"github.com/Gallileee/pulsewatch/internal/heartbeat"
 	"github.com/Gallileee/pulsewatch/internal/metrics"
 	"github.com/Gallileee/pulsewatch/internal/monitor"
 	"github.com/Gallileee/pulsewatch/internal/notify"
@@ -35,6 +37,9 @@ var staticFiles embed.FS
 
 // Heartbeat is how often an idle event stream gets a comment, so proxies keep it open.
 var Heartbeat = 25 * time.Second
+
+// bodyWait is how long a request's body may take to come.
+var bodyWait = 5 * time.Second
 
 // Server is the web side. Set Title, PublicURL, Targets and Maintenance before serving; after
 // that, change them with Update.
@@ -51,12 +56,15 @@ type Server struct {
 	Broker      *monitor.Broker
 	// Cluster is set when this Pulsewatch is one of several.
 	Cluster Cluster
-	Clock   clock.Clock
-	Log     *slog.Logger
-	tmpl    *template.Template
-	mu      sync.RWMutex // guards Title, PublicURL, Targets, Maintenance and era
-	era     string       // names this config, in this process
-	kept    kept
+	// Ping records what a job said. An error means that it isn't recorded, so the job should try again.
+	Ping  func(ctx context.Context, target string, s heartbeat.Signal) error
+	Clock clock.Clock
+	Log   *slog.Logger
+	tmpl  *template.Template
+	mu    sync.RWMutex // guards Title, PublicURL, Targets, Maintenance and era
+	era   string       // names this config, in this process
+	kept  kept
+	pings pings
 }
 
 // Cluster is what the page shows about the nodes (cluster.Cluster has it).
@@ -100,6 +108,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /maintenance.ics", s.calendar)
 	mux.HandleFunc("GET /incidents.atom", s.incidentFeed)
 	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("/ping/{target}", s.ping)
+	mux.HandleFunc("/ping/{target}/{signal}", s.ping)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	return securityHeaders(mux)
 }
@@ -310,6 +320,10 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		if r.ContentLength != 0 {
+			// Only a ping has a use for a body. One that never comes must not hold the connection.
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyWait))
+		}
 		next.ServeHTTP(w, r)
 	})
 }

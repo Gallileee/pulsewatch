@@ -35,6 +35,11 @@ window. Users of that service most likely can't reach it.
    between Pulsewatch and the target (firewall, DNS on the Pulsewatch host, a proxy).
 3. Was there a deploy or a config change on the target in the last hour?
 
+For a `heartbeat` nothing was checked: the job didn't call, or said that it failed. The message says
+which. Look at the job (`journalctl -u backup`, cron's mail), then at its last call: `curl -v` to
+`/ping/<id>` from the job's machine, where `404` is a wrong secret or name, and
+`docker compose logs pulsewatch | grep msg=ping` has what the job sent along. An alert goes away with the next good call.
+
 **Fix:** bring the service back, or roll back the change. If the downtime is planned, add a
 `maintenance` window covering the target and reload (`docker compose kill -s HUP pulsewatch`):
 failures inside a window are not alerts. If the check itself is wrong (old URL, changed page

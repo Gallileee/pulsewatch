@@ -31,6 +31,8 @@ const (
 	// Maintenance is a failed check during planned maintenance (config.Maintenance): it opens
 	// no incident and doesn't count for uptime. A good check during maintenance stays Up.
 	Maintenance Status = "maintenance"
+	// Pending is a heartbeat whose first ever ping hasn't come: neither good nor bad.
+	Pending Status = "pending"
 )
 
 // UserAgent is sent with every HTTP check.
@@ -51,6 +53,8 @@ type Result struct {
 	Detail string `json:"-"`
 	// CertExpiry is when the certificate expires (tls checks).
 	CertExpiry *time.Time `json:"cert_expiry,omitempty"`
+	// Heartbeat: the target wasn't asked, it reports by itself, so there is no latency.
+	Heartbeat bool `json:"heartbeat,omitempty"`
 }
 
 // Checker checks one target.

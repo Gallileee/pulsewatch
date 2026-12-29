@@ -12,6 +12,7 @@ import (
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/cluster"
 	"github.com/Gallileee/pulsewatch/internal/config"
+	"github.com/Gallileee/pulsewatch/internal/heartbeat"
 	"github.com/Gallileee/pulsewatch/internal/incident"
 	"github.com/Gallileee/pulsewatch/internal/notify"
 	"github.com/Gallileee/pulsewatch/internal/store"
@@ -65,7 +66,56 @@ type TargetView struct {
 	LatencyMs      float64   `json:"latency_ms"`
 	// Locations is what each node of a cluster saw in the last check.
 	Locations *[]cluster.Seen `json:"locations,omitempty"`
+	// Heartbeat is there for a target that calls by itself.
+	Heartbeat HeartbeatView `json:"heartbeat,omitzero"`
 	*History
+}
+
+// HeartbeatView is what is known of a job. The times of pings that didn't come are zero.
+type HeartbeatView struct {
+	PeriodS float64 `json:"period_s"`
+	GraceS  float64 `json:"grace_s"`
+	// LastPing is when a run ended last, RunS how long it took (0 if its start wasn't told).
+	LastPing time.Time `json:"last_ping,omitzero"`
+	RunS     float64   `json:"run_s,omitempty"`
+	// Running is since when a run is going on.
+	Running time.Time `json:"running_since,omitzero"`
+	// Deadline is when silence makes it down.
+	Deadline time.Time `json:"deadline,omitzero"`
+	// Expect says how often it should call, RunText how long the last run took.
+	Expect  string `json:"-"`
+	RunText string `json:"-"`
+}
+
+func heartbeatView(t config.Target, s heartbeat.State) HeartbeatView {
+	v := HeartbeatView{
+		PeriodS: time.Duration(t.Period).Seconds(), GraceS: time.Duration(t.Grace).Seconds(),
+		LastPing: s.Last.UTC(), RunS: round(s.Run.Seconds(), 3), Running: s.Started.UTC(), Deadline: s.Deadline(heartbeat.Allowed(t)).UTC(),
+		Expect: "Expected every " + Length(time.Duration(t.Period)) + ", up to " + Length(time.Duration(t.Grace)) + " late",
+	}
+	if s.Run > 0 {
+		v.RunText = Length(s.Run)
+	}
+	return v
+}
+
+// Length writes how long something takes, exactly to the second: "1d", "1h 30m", "less than a second".
+func Length(d time.Duration) string {
+	if d < time.Second {
+		return "less than a second"
+	}
+	d = d.Round(time.Second)
+	var parts []string
+	for _, u := range []struct {
+		size time.Duration
+		name string
+	}{{24 * time.Hour, "d"}, {time.Hour, "h"}, {time.Minute, "m"}, {time.Second, "s"}} {
+		if n := d / u.size; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d%s", n, u.name))
+			d -= n * u.size
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // History is the part of a card made from all of the target's checks, not only from the last one.
@@ -148,13 +198,20 @@ func build(title string, targets []config.Target, windows []config.Maintenance, 
 			v.LastChecked = last.At
 			v.LatencyMs = round(float64(last.Latency)/float64(time.Millisecond), 1)
 		}
+		if t.Type == config.TypeHeartbeat {
+			v.Heartbeat = heartbeatView(t, st.Heartbeat(t.ID))
+		}
 		if w, ok := config.InMaintenance(windows, t.ID, now); ok {
 			v.Maintenance, v.MaintenanceEnd = w.Title, w.End.Time
 		} else if v.Status == string(check.Maintenance) {
 			// It failed during a window that has ended since: down until a check says otherwise.
 			v.Status, v.StatusText = string(check.Down), statusText(check.Down)
 		}
-		counts[v.Status]++
+		if v.Status == string(check.Pending) {
+			counts["unknown"]++
+		} else {
+			counts[v.Status]++
+		}
 		v.History = history(t.ID)
 		p.Targets = append(p.Targets, v)
 	}
@@ -198,6 +255,8 @@ func statusText(s check.Status) string {
 		return "Down"
 	case check.Maintenance:
 		return "Under maintenance"
+	case check.Pending:
+		return "Waiting for the first ping"
 	}
 	return "Unknown"
 }
@@ -346,7 +405,7 @@ func Percent(share float64) string {
 func sparkline(points []store.Point, width, height float64) (string, float64) {
 	var values []float64
 	for _, p := range points {
-		if p.Status != check.Down && p.Status != check.Maintenance {
+		if p.Status == check.Up || p.Status == check.Degraded {
 			values = append(values, p.LatencyMs)
 		}
 	}
@@ -358,7 +417,7 @@ func sparkline(points []store.Point, width, height float64) (string, float64) {
 		peak = max(peak, v)
 	}
 	if peak == 0 {
-		peak = 1
+		return "", 0 // a heartbeat: there was nothing to measure
 	}
 	var b strings.Builder
 	step := width / float64(len(values)-1)

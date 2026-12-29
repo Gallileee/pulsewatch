@@ -20,3 +20,8 @@ targets:
     type: tls
     host: github.com
     interval: 20s
+  # grafana-smoke.sh calls it once. The secret is for this test only.
+  - name: Job
+    type: heartbeat
+    period: 1h
+    secret: only-for-the-ci-stack

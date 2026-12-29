@@ -181,3 +181,38 @@ func TestLastCheckTimestamp(t *testing.T) {
 		}
 	}
 }
+
+func TestAHeartbeatInTheMetrics(t *testing.T) {
+	m := New("v1", []Target{{ID: "job", Name: "Job", Type: "heartbeat", Interval: time.Minute}})
+	written := func() string {
+		var b strings.Builder
+		if _, err := m.WriteTo(&b); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	at := time.Unix(1700000000, 0)
+	m.Observe(check.Result{TargetID: "job", At: at, Status: check.Pending, Heartbeat: true})
+	text := written()
+	for _, no := range []string{"pulsewatch_up{", "pulsewatch_degraded{", "pulsewatch_check_duration_seconds_count{", "pulsewatch_heartbeat_last_ping_timestamp_seconds{"} {
+		if strings.Contains(text, no) {
+			t.Errorf("before the first ping there is %s", no)
+		}
+	}
+	if !strings.Contains(text, `pulsewatch_last_check_timestamp_seconds{target="job"} 1.7e+09`) || len(m.Overdue(at)) != 0 {
+		t.Error("a job that is waited for looks as if nobody watched it")
+	}
+	m.Observe(check.Result{TargetID: "job", At: at, Status: check.Down, Heartbeat: true})
+	m.SetHeartbeat("job", Heartbeat{LastPing: at, Deadline: at.Add(100 * time.Second), Run: 90 * time.Second})
+	text = written()
+	for _, want := range []string{
+		`pulsewatch_up{target="job",name="Job",type="heartbeat"} 0`,
+		`pulsewatch_heartbeat_last_ping_timestamp_seconds{target="job"} 1.7e+09`,
+		`pulsewatch_heartbeat_deadline_timestamp_seconds{target="job"} 1.7000001e+09`,
+		`pulsewatch_heartbeat_run_duration_seconds{target="job"} 90`,
+	} {
+		if !strings.Contains(text, want+"\n") {
+			t.Errorf("no %s", want)
+		}
+	}
+}

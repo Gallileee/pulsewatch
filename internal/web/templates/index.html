@@ -109,9 +109,12 @@
     </header>
     <p class="message">
       {{if .Message}}{{.Message}}{{else}}&nbsp;{{end}}
-      {{if not .LastChecked.IsZero}}<span class="muted">· {{ms .LatencyMs}} · checked
-        <time datetime="{{iso .LastChecked}}" data-relative>{{clock .LastChecked}}</time></span>{{end}}
+      {{if ne .Type "heartbeat"}}{{if not .LastChecked.IsZero}}<span class="muted">· {{ms .LatencyMs}} · checked
+        <time datetime="{{iso .LastChecked}}" data-relative>{{clock .LastChecked}}</time></span>{{end}}{{end}}
     </p>
+    {{if eq .Type "heartbeat"}}{{with .Heartbeat}}<p class="heartbeat muted"><span>{{.Expect}}</span>
+      {{if not .LastPing.IsZero}}<span>Last ping <time datetime="{{iso .LastPing}}" data-relative>{{clock .LastPing}}</time>{{if .RunText}}, ran {{.RunText}}{{end}}</span>{{end}}
+      {{if not .Running.IsZero}}<span>Running since <time datetime="{{iso .Running}}">{{clock .Running}}</time></span>{{end}}</p>{{end}}{{end}}
     {{with .Locations}}<p class="locations muted">{{range .}}<span class="location location-{{.Status}}">{{.Node}} {{if eq .Status "down"}}down{{else}}{{ms .LatencyMs}}{{end}}</span>
       {{end}}</p>{{end}}
     {{if .Maintenance}}<p class="planned">Planned maintenance: {{.Maintenance}}, until

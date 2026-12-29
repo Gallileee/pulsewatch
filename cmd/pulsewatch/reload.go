@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/Gallileee/pulsewatch/internal/clock"
 	"github.com/Gallileee/pulsewatch/internal/cluster"
 	"github.com/Gallileee/pulsewatch/internal/config"
+	"github.com/Gallileee/pulsewatch/internal/heartbeat"
 	"github.com/Gallileee/pulsewatch/internal/incident"
 	"github.com/Gallileee/pulsewatch/internal/metrics"
 	"github.com/Gallileee/pulsewatch/internal/monitor"
@@ -37,6 +39,10 @@ type runner struct {
 	clock      clock.Clock
 	log        *slog.Logger
 	cluster    *cluster.Cluster // nil when this Pulsewatch is alone
+
+	// watching is mon for the web server's goroutines.
+	watching atomic.Pointer[monitor.Monitor]
+	dataFile string // to save pings to at once; "" for none
 
 	mon    *monitor.Monitor
 	cancel context.CancelFunc
@@ -62,10 +68,16 @@ func newRunner(cfg *config.Config, st *store.Store, cl *cluster.Cluster, version
 		dispatcher: &notify.Dispatcher{Log: log, Notifiers: notifiersFor(cfg)},
 		broker:     monitor.NewBroker(), clock: clk, log: log,
 	}
+	if cl == nil {
+		r.dataFile = cfg.DataFile
+	}
 	r.mon = r.monitorFor(cfg, checkers)
+	if cl == nil {
+		r.mon.Began()
+	}
 	r.site = &web.Server{
 		Title: cfg.Title, PublicURL: cfg.PublicURL, Targets: cfg.Targets, Maintenance: cfg.Maintenance, Store: st,
-		Metrics: r.metrics, Broker: r.broker, Clock: clk, Log: log,
+		Metrics: r.metrics, Broker: r.broker, Clock: clk, Log: log, Ping: r.ping,
 	}
 	if cl != nil {
 		r.site.Cluster = cl
@@ -80,7 +92,25 @@ func (r *runner) monitorFor(cfg *config.Config, checkers []check.Checker) *monit
 	if r.cluster != nil {
 		r.cluster.Use(mon, r.dispatcher.Notifiers, cfg.Alerts)
 	}
+	r.watching.Store(mon)
 	return mon
+}
+
+// ping records what a job said. The job is only told so once it is on the disk: it won't say it again, and
+// after a crash its silence would look like an outage.
+func (r *runner) ping(ctx context.Context, target string, s heartbeat.Signal) error {
+	if r.cluster != nil {
+		return r.cluster.Ping(ctx, target, s)
+	}
+	s.At = r.clock.Now().Round(0)
+	r.store.Signal(target, s)
+	defer r.watching.Load().Poke(target)
+	if r.dataFile != "" {
+		if err := r.store.SaveChanges(r.dataFile); err != nil {
+			return fmt.Errorf("saving the history: %w", err)
+		}
+	}
+	return nil
 }
 
 // serve runs the monitor until ctx is done, and reloads the config from load each time
@@ -187,6 +217,9 @@ func (r *runner) logClosed(closed []incident.Incident) {
 func checkersFor(cfg *config.Config) ([]check.Checker, error) {
 	checkers := make([]check.Checker, len(cfg.Targets))
 	for i, t := range cfg.Targets {
+		if t.Type == config.TypeHeartbeat {
+			continue // it calls by itself
+		}
 		var err error
 		if checkers[i], err = check.New(t, check.Options{}); err != nil {
 			return nil, fmt.Errorf("target %q: %w", t.Name, err)

@@ -12,13 +12,14 @@ import (
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/clock"
 	"github.com/Gallileee/pulsewatch/internal/config"
+	"github.com/Gallileee/pulsewatch/internal/heartbeat"
 	"github.com/Gallileee/pulsewatch/internal/incident"
 	"github.com/Gallileee/pulsewatch/internal/metrics"
 	"github.com/Gallileee/pulsewatch/internal/notify"
 	"github.com/Gallileee/pulsewatch/internal/store"
 )
 
-// Target is a configured target with its checker.
+// Target is a configured target with its checker (nil for a heartbeat: nothing is asked).
 type Target struct {
 	Config  config.Target
 	Checker check.Checker
@@ -71,6 +72,8 @@ type Monitor struct {
 	once       bool // RunOnce: no details in the log
 	// announcing lets one check at a time compare the windows with what was announced.
 	announcing sync.Mutex
+	// pokes wake the loops of the heartbeats when a ping came.
+	pokes map[string]chan struct{}
 }
 
 // New makes a monitor; checkers holds one checker per target, in the config's order.
@@ -78,10 +81,14 @@ func New(cfg *config.Config, checkers []check.Checker, st *store.Store, m *metri
 	mon := &Monitor{
 		Store: st, Metrics: m, Broker: NewBroker(), Alerter: alerter, Clock: clk, Log: log,
 		PublicURL: cfg.PublicURL, Maintenance: cfg.Maintenance, incidents: cfg.Incidents, concurrent: make(chan struct{}, cfg.MaxConcurrent),
+		pokes: map[string]chan struct{}{},
 	}
 	for i, t := range cfg.Targets {
 		if mon.tracker(t.ID, t.Name, cfg.Incidents.FailuresToOpen, cfg.Incidents.SuccessesToResolve).Current() != nil {
 			m.SetIncident(t.ID, true)
+		}
+		if t.Type == config.TypeHeartbeat {
+			mon.pokes[t.ID] = make(chan struct{}, 1)
 		}
 		mon.Targets = append(mon.Targets, &Target{Config: t, Checker: checkers[i]})
 	}
@@ -114,6 +121,12 @@ func (m *Monitor) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for i, t := range m.Targets {
 		offset := time.Duration(t.Config.Interval) * time.Duration(i) / time.Duration(len(m.Targets))
+		if t.Config.Type == config.TypeHeartbeat {
+			if m.Share != nil {
+				continue // the cluster judges it: the nodes have nothing of their own to say
+			}
+			offset = 0 // it costs nobody anything
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -159,8 +172,51 @@ func (m *Monitor) loop(ctx context.Context, t *Target, offset time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-m.Clock.After(pause()):
+		case <-m.pokes[t.Config.ID]:
 		}
 	}
+}
+
+// Poke judges a heartbeat now: a ping came.
+func (m *Monitor) Poke(id string) {
+	select {
+	case m.pokes[id] <- struct{}{}:
+	default: // it is about to be, or it isn't a heartbeat of this config
+	}
+}
+
+// Heartbeat judges a job by what it said, after Excuse. The excuse, if there is one, isn't in the store
+// yet; the verdict counts on it.
+func (m *Monitor) Heartbeat(t config.Target, now time.Time, began bool) (heartbeat.Signal, bool, Verdict) {
+	now = now.Round(0) // by the clock on the wall: the running one stands still while a machine sleeps
+	state := m.Store.Heartbeat(t.ID)
+	checked, _ := m.Store.Last(t.ID)
+	excuse, excused := heartbeat.Excuse(t, state, m.Maintenance, checked.At, now, began)
+	if excused {
+		state = state.Apply(excuse)
+	}
+	return excuse, excused, m.Judge(t, heartbeat.Judge(t, state, now), now)
+}
+
+// Began excuses the heartbeats for the time while Pulsewatch wasn't there. Call it once, before any ping
+// can come.
+func (m *Monitor) Began() {
+	for _, t := range m.Targets {
+		if t.Config.Type != config.TypeHeartbeat {
+			continue
+		}
+		if excuse, excused, _ := m.Heartbeat(t.Config, m.Clock.Now(), true); excused {
+			m.Store.Signal(t.Config.ID, excuse)
+		}
+	}
+}
+
+func (m *Monitor) judgeHeartbeat(t config.Target) {
+	excuse, excused, verdict := m.Heartbeat(t, m.Clock.Now(), false)
+	if excused {
+		m.Store.Signal(t.ID, excuse)
+	}
+	m.Accept(verdict)
 }
 
 // untilNext is how long it is from now to the next whole interval plus offset. One that is just about
@@ -175,6 +231,10 @@ func untilNext(now time.Time, interval, offset time.Duration) time.Duration {
 
 // CheckOnce checks one target now (waiting for a free slot) and passes the result on.
 func (m *Monitor) CheckOnce(ctx context.Context, t *Target) {
+	if t.Config.Type == config.TypeHeartbeat {
+		m.judgeHeartbeat(t.Config)
+		return
+	}
 	select {
 	case m.concurrent <- struct{}{}:
 	case <-ctx.Done():
@@ -201,6 +261,11 @@ func (m *Monitor) Judge(t config.Target, r check.Result, now time.Time) Verdict 
 	}
 	v := Verdict{Result: r, Name: t.Name, Open: m.incidents.FailuresToOpen, Resolve: m.incidents.SuccessesToResolve,
 		Planned: planned, Maintenance: window.Title, Now: now}
+	if t.Type == config.TypeHeartbeat {
+		// Counting in a row is for hiccups of a network. A job that is late had its grace already, and one
+		// that failed says so once.
+		v.Open, v.Resolve = 1, 1
+	}
 	for _, w := range m.Maintenance {
 		if one, ok := w.At(v.Now); ok && w.Notify {
 			v.Windows = append(v.Windows, notify.Window{Title: one.Title, Start: one.Start.Time, End: one.End.Time, Targets: one.Targets, Note: one.Note})
@@ -218,14 +283,21 @@ func (m *Monitor) Accept(v Verdict) {
 	if !v.Replayed {
 		m.Metrics.Observe(r)
 		m.Metrics.SetMaintenance(id, v.Planned)
+		if r.Heartbeat {
+			state := m.Store.Heartbeat(id)
+			m.Metrics.SetHeartbeat(id, metrics.Heartbeat{LastPing: state.Last, Deadline: state.Deadline(state.Allowed), Run: state.Run})
+		}
 		defer m.Broker.Publish(Event{TargetID: id, Status: r.Status, At: r.At})
 	}
-	if r.Status != check.Up && m.Log != nil && !v.Replayed {
+	if r.Status != check.Up && r.Status != check.Pending && m.Log != nil && !v.Replayed {
 		line := []any{"target", id, "status", r.Status, "message", r.Message}
 		if r.Detail != "" && !m.once {
 			line = append(line, "detail", r.Detail)
 		}
 		m.Log.Info("check", line...)
+	}
+	if r.Status == check.Pending {
+		return // nothing is known: an incident from when it was a target of another type stays open
 	}
 	if r.Status == check.Maintenance {
 		// Planned: the incident tracker doesn't see it, so a failure streak neither grows nor

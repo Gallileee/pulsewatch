@@ -111,6 +111,11 @@ func (p *peer) send(e envelope) {
 		q.Seen = append(q.Seen, o)
 	}
 	q.Sent = append(q.Sent, e.Sent...)
+	for _, one := range e.Pings { // whoever waits for the answer sends it again
+		if !slices.ContainsFunc(q.Pings, func(p ping) bool { return p.Signal.ID == one.Signal.ID }) {
+			q.Pings = append(q.Pings, one)
+		}
+	}
 	q.Presence = cmp.Or(e.Presence, q.Presence)
 	q.History = cmp.Or(e.History, q.History)
 	select {
