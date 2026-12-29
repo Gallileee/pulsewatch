@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ const (
 	TypeTLS  = "tls"
 	TypeDNS  = "dns"
 	TypeTCP  = "tcp"
+	// TypeHeartbeat isn't checked: a job calls Pulsewatch, and silence is an outage.
+	TypeHeartbeat = "heartbeat"
 )
 
 // Alert formats.
@@ -276,7 +279,7 @@ type Target struct {
 	// ID is made from the name: lower case, dashes.
 	ID   string `yaml:"-"`
 	Name string `yaml:"name"`
-	// Type is http (the default), tls, dns or tcp.
+	// Type is http (the default), tls, dns, tcp or heartbeat.
 	Type string `yaml:"type"`
 	// URL to request (http).
 	URL string `yaml:"url"`
@@ -298,6 +301,21 @@ type Target struct {
 	WarnDays int `yaml:"warn_days"`
 	// ExpectAddresses: the name must resolve to at least one of them (dns).
 	ExpectAddresses []string `yaml:"expect_addresses"`
+
+	// The rest is for heartbeats, whose Interval is how often they are judged.
+
+	// Period is how often the job runs.
+	Period Duration `yaml:"period"`
+	// Grace is how much later than that its ping may come.
+	Grace Duration `yaml:"grace"`
+	// MaxRun: a run that began (a ping to /start) must end within it. 0: no limit of its own.
+	MaxRun Duration `yaml:"max_run"`
+	// Secret is what the job shows to be heard; use a ${VARIABLE}, or SecretFile to read it from a file.
+	// Parse keeps only SecretSum.
+	Secret     string `yaml:"secret"`
+	SecretFile string `yaml:"secret_file"`
+	// SecretSum is the secret's SHA-256.
+	SecretSum [sha256.Size]byte `yaml:"-"`
 }
 
 var envVar = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -324,9 +342,11 @@ func Parse(data []byte) (*Config, error) {
 		return nil, err
 	}
 	cfg.defaults()
-	if err := cfg.validate(listItems(data)); err != nil {
+	unread := cfg.readSecrets()
+	if err := errors.Join(unread, cfg.validate(listItems(data))); err != nil {
 		return nil, err
 	}
+	cfg.hideSecrets()
 	return &cfg, nil
 }
 
@@ -366,7 +386,7 @@ func (c *Config) expand() error {
 	}
 	for i := range c.Targets {
 		t := &c.Targets[i]
-		for _, s := range []*string{&t.Name, &t.URL, &t.Host, &t.ExpectBody} {
+		for _, s := range []*string{&t.Name, &t.URL, &t.Host, &t.ExpectBody, &t.Secret, &t.SecretFile} {
 			replace(s)
 		}
 		for path, value := range t.ExpectJSON {
@@ -425,6 +445,9 @@ func (c *Config) defaults() {
 		t.ID = Slug(t.Name)
 		if t.Type == "" {
 			t.Type = TypeHTTP
+		}
+		if t.Type == TypeHeartbeat {
+			t.heartbeatDefaults()
 		}
 		if t.Interval == 0 {
 			t.Interval = Duration(time.Minute)
@@ -557,8 +580,20 @@ func (c *Config) validate(items map[string][]*yaml.Node) error {
 			if t.WarnDays != 0 || len(t.ExpectAddresses) > 0 {
 				add("%s: warn_days is for tls targets, expect_addresses for dns targets", where)
 			}
+		case TypeHeartbeat:
+			for _, problem := range t.heartbeatProblems() {
+				add("%s: %s", where, problem)
+			}
+			for _, key := range []string{"interval", "timeout", "host", "warn_days", "expect_addresses"} {
+				if i < len(items["targets"]) && hasKey(items["targets"][i], key) {
+					add("%s: %s is for targets that Pulsewatch checks; a heartbeat has period, grace and max_run", where, key)
+				}
+			}
 		default:
-			add("%s: type %q isn't http, tls, dns or tcp", where, t.Type)
+			add("%s: type %q isn't http, tls, dns, tcp or heartbeat", where, t.Type)
+		}
+		if t.Type != TypeHeartbeat && (t.Period != 0 || t.Grace != 0 || t.MaxRun != 0 || t.Secret != "" || t.SecretFile != "") {
+			add("%s: period, grace, max_run, secret and secret_file are for heartbeat targets", where)
 		}
 		if t.Type != TypeHTTP && (t.URL != "" || len(t.ExpectStatus) > 0 || t.ExpectBody != "" || len(t.ExpectJSON) > 0) {
 			add("%s: url, expect_status, expect_body and expect_json are for http targets", where)

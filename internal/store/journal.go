@@ -57,7 +57,7 @@ func (s *Store) SaveChanges(path string) error {
 
 // changes is what isn't saved yet. Hold mu.
 func (s *Store) changes(id string) journalLine {
-	line := journalLine{id, file{Version: fileVersion, Series: map[string]*Series{}, Trackers: s.trackers, Announced: s.announced}}
+	line := journalLine{id, file{Version: fileVersion, Series: map[string]*Series{}, Trackers: s.trackers, Announced: s.announced, Heartbeats: s.heartbeats}}
 	for id, sr := range s.series {
 		if sr.unsaved == 0 {
 			continue
@@ -135,6 +135,9 @@ func (s *Store) replay(path, id string) error {
 		s.trackers, s.announced = line.Trackers, line.Announced
 		if s.trackers == nil {
 			s.trackers = map[string]incident.State{}
+		}
+		for id, state := range line.Heartbeats { // none goes away but by Forget, which starts a new file
+			s.heartbeats[id] = state
 		}
 	}
 	return nil

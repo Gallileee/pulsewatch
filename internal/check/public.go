@@ -28,11 +28,15 @@ var (
 		`resolves to \d+ address(?:es)?`,
 		`(?:reading the body: )?timed out after [0-9.hmnsµ]+`,
 		`(?:remote|local) error: tls: [a-z ]+`,
+		`the job reported a failure(?: \(exit code \d{1,3}\))?`,
+		`(?:no ping since|no run has finished since) \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d UTC`,
+		`a run started \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d UTC and didn't finish in time`,
 	}, `|`) + `)$`)
 	publicPhrases = map[string]bool{
 		"": true, SilentNode: true, "EOF": true, "unexpected EOF": true, "stopped after 10 redirects": true, "no certificate": true, "connected": true, "no such host": true,
 		"DNS lookup failed": true, "resolves, but to none of the expected addresses": true, "bad request": true, "request failed": true,
 		"http: server gave HTTP response to HTTPS client": true, "tls: first record does not look like a TLS handshake": true,
+		"no ping yet": true, "the last run went well": true, "a run is going on": true, "late, but within its grace": true, "waiting for the next ping": true,
 		"dial: i/o timeout": true, "read: i/o timeout": true, "write: i/o timeout": true,
 	}
 	// The operating system's words for a failed connection: "dial: connect: connection refused".

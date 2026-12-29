@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
+	"github.com/Gallileee/pulsewatch/internal/config"
 )
 
 // Buckets are the latency histogram's upper bounds, in seconds.
@@ -34,6 +35,8 @@ type series struct {
 	open        float64
 	maintenance float64
 	certExpiry  float64
+	heartbeat   Heartbeat
+	pending     bool      // a heartbeat with no ping yet: neither up nor down
 	lastCheck   float64   // when the latest check finished, Unix seconds
 	finished    time.Time // the same, for Overdue
 	watched     time.Time // when the running monitor started watching the target
@@ -82,9 +85,12 @@ func (m *Metrics) Observe(r check.Result) {
 	if s == nil {
 		return
 	}
+	s.pending = r.Status == check.Pending
 	s.up = boolValue(r.Status == check.Up || r.Status == check.Degraded)
 	s.degraded = boolValue(r.Status == check.Degraded)
-	s.checks[r.Status]++
+	if !s.pending {
+		s.checks[r.Status]++
+	}
 	seconds := r.Latency.Seconds()
 	if i := slices.IndexFunc(Buckets, func(b float64) bool { return seconds <= b }); i >= 0 {
 		s.buckets[i]++
@@ -155,6 +161,21 @@ func (m *Metrics) Overdue(now time.Time) []Overdue {
 	return late
 }
 
+// Heartbeat is what a job said last. A time that isn't there is zero.
+type Heartbeat struct {
+	LastPing, Deadline time.Time
+	Run                time.Duration // of the last run, if its start was told
+}
+
+// SetHeartbeat records it.
+func (m *Metrics) SetHeartbeat(id string, h Heartbeat) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.targets[id]; s != nil {
+		s.heartbeat = h
+	}
+}
+
 // SetMaintenance records whether the target is in a maintenance window.
 func (m *Metrics) SetMaintenance(id string, on bool) {
 	m.mu.Lock()
@@ -184,11 +205,19 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 	header("pulsewatch_build_info", "gauge", "The running version.")
 	fmt.Fprintf(&b, "pulsewatch_build_info{version=%s} 1\n", quote(m.version))
 
-	header("pulsewatch_up", "gauge", "1 if the latest check was up or degraded, 0 if it failed (also during maintenance).")
-	m.each(func(s *series, l string) { fmt.Fprintf(&b, "pulsewatch_up{%s} %s\n", l, num(s.up)) }, true)
+	header("pulsewatch_up", "gauge", "1 if the latest check was up or degraded, 0 if it failed (also during maintenance). A heartbeat has none before its first ping.")
+	m.each(func(s *series, l string) {
+		if !s.pending {
+			fmt.Fprintf(&b, "pulsewatch_up{%s} %s\n", l, num(s.up))
+		}
+	}, true)
 
 	header("pulsewatch_degraded", "gauge", "1 if the latest check was degraded (slow, or a certificate about to expire).")
-	m.each(func(s *series, l string) { fmt.Fprintf(&b, "pulsewatch_degraded{%s} %s\n", l, num(s.degraded)) }, true)
+	m.each(func(s *series, l string) {
+		if !s.pending {
+			fmt.Fprintf(&b, "pulsewatch_degraded{%s} %s\n", l, num(s.degraded))
+		}
+	}, true)
 
 	header("pulsewatch_checks_total", "counter", "Checks since the start, by status.")
 	m.each(func(s *series, l string) {
@@ -199,6 +228,9 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 
 	header("pulsewatch_check_duration_seconds", "histogram", "How long the checks took.")
 	m.each(func(s *series, l string) {
+		if s.target.Type == config.TypeHeartbeat {
+			return // nothing was asked, so nothing took time
+		}
 		var cumulative uint64
 		for i, bound := range Buckets {
 			cumulative += s.buckets[i]
@@ -231,6 +263,27 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 			fmt.Fprintf(&b, "pulsewatch_tls_cert_expiry_timestamp_seconds{%s} %s\n", l, num(s.certExpiry))
 		}
 	}, false)
+
+	beat := func(name, help string, value func(h Heartbeat) float64) {
+		header(name, "gauge", help)
+		m.each(func(s *series, l string) {
+			if v := value(s.heartbeat); v != 0 {
+				fmt.Fprintf(&b, "%s{%s} %s\n", name, l, num(v))
+			}
+		}, false)
+	}
+	unix := func(t time.Time) float64 {
+		if t.IsZero() {
+			return 0
+		}
+		return float64(t.UnixMilli()) / 1000
+	}
+	beat("pulsewatch_heartbeat_last_ping_timestamp_seconds", "When a run of the job last ended, well or badly (heartbeat targets).",
+		func(h Heartbeat) float64 { return unix(h.LastPing) })
+	beat("pulsewatch_heartbeat_deadline_timestamp_seconds", "When the job counts as down if it stays silent (heartbeat targets).",
+		func(h Heartbeat) float64 { return unix(h.Deadline) })
+	beat("pulsewatch_heartbeat_run_duration_seconds", "How long the job's last run took, if it told when it began (heartbeat targets).",
+		func(h Heartbeat) float64 { return h.Run.Seconds() })
 	n, err := io.WriteString(w, b.String())
 	return int64(n), err
 }
