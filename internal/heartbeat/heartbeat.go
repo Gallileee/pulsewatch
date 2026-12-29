@@ -224,8 +224,8 @@ const (
 //   - The config gives it less time than before: the new time begins now.
 //   - The clock was set back.
 //
-// All that is bounded by State.limit, whatever comes how often. A job of which no two runs in a row get lost,
-// each in a gap of its own, is never blamed; one that is dead is down once it was listened to for
+// All that is bounded by State.limit, whatever comes how often. A job of which no two runs in a row fall into
+// gaps, each into another one, is never blamed; one that is dead is down once it was listened to for
 // 2 x (period + grace) + 2 minutes.
 //
 // checked is the target's last check, zero if there was none. began is whether Pulsewatch (or the node

@@ -388,7 +388,7 @@ How it is judged:
   false alarm, but a job that died in that very time is noticed one run later. What was down before stays down.
 - **There is an end to that,** also when Pulsewatch restarts every night, or a window repeats: a silent job is down at the
   latest when Pulsewatch has listened to it, outside maintenance, for twice `period` and `grace` and 2 minutes since its last
-  call. A job that runs is only blamed if two of its runs in a row get lost, each in a gap of its own.
+  call. A job that runs is only blamed if two of its runs in a row fall into gaps, each into another one.
 - **Planned maintenance** works in the same way: a run that was left out because of it, or failed in it, is
   forgiven, and the next one counts, also when the window ends early. Two failures in a row count, if both were in maintenance too.
 - **Shorten the `period`,** and the job has the new time from the reload on. A new name is a new target,

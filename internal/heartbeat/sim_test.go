@@ -16,7 +16,7 @@ import (
 // A job and the Pulsewatch that listens to it, second by second where something happens. Both sides are
 // checked:
 //
-//   - A job that runs is never down, unless two runs in a row got lost, each in an outage of its own.
+//   - A job that runs is never down, unless two runs in a row fell into outages, each into another one.
 //   - One that died is down once it was listened to, outside maintenance, for 2 x (period + grace) + 2 minutes,
 //     whatever the outages look like.
 
@@ -82,17 +82,13 @@ func (st story) run() error {
 		if begins := at - st.takes; st.takes > 0 && begins > 0 && in(st.off, begins) < 0 {
 			starts = append(starts, begins)
 		}
-		taken := false
 		for _, wait := range tries {
-			if taken = in(st.off, at+wait) < 0; taken {
+			outage := in(st.off, at+wait)
+			if outage < 0 {
 				calls = append(calls, at+wait)
 				break
 			}
-		}
-		if !taken {
-			for _, wait := range tries {
-				losses = append(losses, loss{at, in(st.off, at+wait)})
-			}
+			losses = append(losses, loss{at, outage}) // until it gets through, if it does
 		}
 	}
 	slices.Sort(calls)

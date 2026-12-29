@@ -37,7 +37,7 @@ time of the last run; most cron jobs publish nothing, and one that stops running
   *A dead job is noticed:* `lost` is never more than the time in gaps and maintenance (their union, by `LostUntil`), so once it was
   listened to for 2 A + 2 min, the limit has passed, however the gaps lie. *A good job isn't blamed:* say one gap
   took one run or more, and began before the job was due, so within A of the last call. The next run ends within A of
-  the gap's end, that is before last call + A + gap + A. Only if another gap takes that run too can the limit come first.
+  the gap's end, that is before last call + A + gap + A. Only if another gap takes that run too, or holds it up, can the limit come first.
   The 2 minutes are for what isn't known: the last check before a gap may be a minute old, and after a crash the last
   save another one. So 2 minutes of each gap aren't counted as lost, or a Pulsewatch that crashes every minute would
   never notice anything.
@@ -54,7 +54,7 @@ time of the last run; most cron jobs publish nothing, and one that stops running
 
 1. No ping ever: pending, no alert, no uptime. Then up, late, down (one alert), recovered (one alert).
 2. A ping answered with 200 survives `kill -9`. Restart, sleep, a clock set back, a reload with a shorter period and
-   maintenance never make a job that runs as planned look down, unless two runs in a row get lost, each in its own gap; a dead one is
+   maintenance never make a job that runs as planned look down, unless two runs in a row fall into gaps, each into another one; a dead one is
    always noticed within the limit above (simulated, repeating gaps included).
 3. An unknown target, another type, a wrong or missing secret: identical answers. The secret is in no page, JSON, metric,
    feed, log or history file.
