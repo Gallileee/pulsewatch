@@ -28,6 +28,7 @@ import (
 
 	"github.com/Gallileee/pulsewatch/internal/check"
 	"github.com/Gallileee/pulsewatch/internal/config"
+	"github.com/Gallileee/pulsewatch/internal/heartbeat"
 	"github.com/Gallileee/pulsewatch/internal/monitor"
 	"github.com/Gallileee/pulsewatch/internal/notify"
 	"github.com/Gallileee/pulsewatch/internal/raft"
@@ -36,7 +37,7 @@ import (
 
 // recordVersion is that of what is in the log. A node that finds a higher one stops: it would do
 // something else with it than the newer nodes.
-const recordVersion = 2
+const recordVersion = 3
 
 // record is an entry of the log: one of its parts is set.
 type record struct {
@@ -47,6 +48,7 @@ type record struct {
 	Sent    *sent  `json:"sent,omitempty"`
 	History *part  `json:"history,omitempty"`
 	Keep    *keep  `json:"keep,omitempty"`
+	Ping    *ping  `json:"ping,omitempty"`
 }
 
 // Seen is a target from one node.
@@ -94,6 +96,8 @@ type envelope struct {
 	Sent []sent `json:"sent,omitempty"`
 	// History is a piece of a history to take over, for the leader to put into the log.
 	History *part `json:"history,omitempty"`
+	// Pings came to the node that sends this, for the leader to put into the log.
+	Pings []ping `json:"pings,omitempty"`
 }
 
 // presence is what a node says about itself.
@@ -158,9 +162,10 @@ type Cluster struct {
 	knownLead string
 	sending   map[string]*delivery // by alert and notifier
 	taken     takenOver
-	progress  time.Time // the last piece of a history, or since when this node waits for one
-	begun     bool      // the history isn't empty any more, or not waited for
-	handing   *handing  // what this node has to hand over
+	progress  time.Time        // the last piece of a history, or since when this node waits for one
+	begun     bool             // the history isn't empty any more, or not waited for
+	handing   *handing         // what this node has to hand over
+	beats     map[string]*beat // the heartbeats, for the leader to judge
 
 	oldFile string
 	read    bool // whether there was one is known, and it was read
@@ -182,6 +187,7 @@ type Cluster struct {
 	pieces    int       // of a history on its way that are there
 	cutOff    bool      // no leader for so long that the pages should say it
 	alarm     *notify.Alert
+	calls     map[string]chan struct{} // pings that came here and aren't in the log yet, by signal ID
 }
 
 type incoming struct {
@@ -234,7 +240,7 @@ func open(cfg config.Cluster, st *store.Store, version string, log *slog.Logger)
 	c := &Cluster{
 		cfg: cfg, version: version, log: log, store: st, disk: d, timing: usual, boot: rand.Text(), compact: compactAfter, piece: partSize,
 		in: make(chan incoming, 256), tried: make(chan attempt, 16), peers: map[string]*peer{}, sending: map[string]*delivery{},
-		latest: map[string]observation{}, present: map[string]heard{}, seen: map[string]*[]Seen{}, leadSince: time.Now(),
+		latest: map[string]observation{}, present: map[string]heard{}, seen: map[string]*[]Seen{}, beats: map[string]*beat{}, calls: map[string]chan struct{}{}, leadSince: time.Now(),
 		replayed: s.snap.Index + uint64(len(s.entries)), applied: s.snap.Index,
 	}
 	if s.snap.Index > 0 {
@@ -431,7 +437,7 @@ func (c *Cluster) handle(m incoming) {
 		c.mu.Unlock()
 	}
 	switch {
-	case len(m.Seen)+len(m.Sent) == 0 && m.History == nil:
+	case len(m.Seen)+len(m.Sent)+len(m.Pings) == 0 && m.History == nil:
 	case c.node.Role() == raft.Leader:
 		for _, s := range m.Sent {
 			c.propose(record{Sent: &s})
@@ -442,8 +448,11 @@ func (c *Cluster) handle(m incoming) {
 		for _, o := range m.Seen {
 			c.vote(m.from, o)
 		}
+		for _, p := range m.Pings {
+			c.proposePing(p)
+		}
 	case m.from == c.cfg.Node && c.node.Leader() != "":
-		c.send(c.node.Leader(), envelope{Seen: m.Seen, Sent: m.Sent, History: m.History})
+		c.send(c.node.Leader(), envelope{Seen: m.Seen, Sent: m.Sent, History: m.History, Pings: m.Pings})
 	}
 }
 
@@ -489,6 +498,9 @@ func (c *Cluster) intervals() map[string]time.Duration {
 	intervals := map[string]time.Duration{}
 	for id, t := range c.targets {
 		intervals[id] = time.Duration(t.Interval)
+		if t.Type == config.TypeHeartbeat { // no node checks it; what has to be the same is this
+			intervals[id] = heartbeat.Allowed(t)
+		}
 	}
 	return intervals
 }
@@ -577,12 +589,21 @@ func (c *Cluster) apply(e raft.Entry) error {
 	case r.Verdict != nil:
 		c.mu.Lock()
 		m := c.monitor
-		c.seen[r.Verdict.Result.TargetID] = &r.Seen
+		if r.Verdict.Result.Heartbeat {
+			delete(c.seen, r.Verdict.Result.TargetID)
+		} else {
+			c.seen[r.Verdict.Result.TargetID] = &r.Seen
+		}
 		c.mu.Unlock()
 		r.Verdict.Replayed = e.Index <= c.replayed || c.now().Sub(r.Verdict.Now) > 5*time.Minute
 		c.applying, c.alerts = &e, 0
 		m.Accept(*r.Verdict) // calls Send for each alert
 		c.applying = nil
+		if r.Verdict.Result.Heartbeat {
+			c.beatApplied(r.Verdict.Result.TargetID, false)
+		}
+	case r.Ping != nil:
+		c.applyPing(*r.Ping)
 	case r.Sent != nil:
 		c.mu.Lock()
 		for i := range c.outbox {
@@ -634,6 +655,9 @@ func (c *Cluster) state() ([]byte, error) {
 	if c.taken.ID != "" {
 		s.V = 2
 	}
+	if c.store.HasHeartbeats() {
+		s.V = 3 // an older node would lose them
+	}
 	var out bytes.Buffer
 	z, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
 	if err := errors.Join(json.NewEncoder(z).Encode(s), z.Close()); err != nil {
@@ -670,10 +694,13 @@ func (c *Cluster) restore(data []byte) error {
 	return nil
 }
 
-func (c *Cluster) propose(r record) {
+func (c *Cluster) propose(r record) bool {
 	r.V = 1
 	if r.History != nil {
 		r.V = 2
+	}
+	if r.Ping != nil || (r.Verdict != nil && r.Verdict.Result.Heartbeat) {
+		r.V = 3
 	}
 	data, err := json.Marshal(r)
 	if err == nil {
@@ -682,6 +709,7 @@ func (c *Cluster) propose(r record) {
 	if err != nil {
 		c.log.Error("not put into the cluster's log", "error", err)
 	}
+	return err == nil
 }
 
 // nodeID is what the history has a node under. No target can have it: their IDs have no colon.
@@ -704,6 +732,7 @@ func (c *Cluster) fromTimeToTime(now time.Time, on bool) {
 		c.leading = time.Time{}
 		if c.node.Role() != raft.Leader {
 			c.rounds = rounds{} // while it waits to lead, the others tell it what they saw already
+			clear(c.beats)
 		}
 		return
 	}
@@ -716,6 +745,7 @@ func (c *Cluster) fromTimeToTime(now time.Time, on bool) {
 		return
 	}
 	c.closeRounds(now)
+	c.judgeHeartbeats(now)
 	c.deliver(now)
 	if now.Sub(c.leading) >= c.timing.settle && now.Sub(c.judged) >= c.timing.nodes {
 		c.judged = now
@@ -794,7 +824,7 @@ func (c *Cluster) closeRounds(real time.Time) {
 	}
 }
 
-func (c *Cluster) verdict(m *monitor.Monitor, t config.Target, r check.Result, now time.Time, seen []Seen) {
+func (c *Cluster) verdict(m *monitor.Monitor, t config.Target, r check.Result, now time.Time, seen []Seen) bool {
 	// The history only takes what is newer than its last check, also after a change to a leader whose
 	// clock is a little behind.
 	if last, ok := c.store.Last(t.ID); ok && !now.After(last.At) {
@@ -802,7 +832,7 @@ func (c *Cluster) verdict(m *monitor.Monitor, t config.Target, r check.Result, n
 	}
 	r.At = now.UTC()
 	v := m.Judge(t, r, r.At)
-	c.propose(record{Verdict: &v, Seen: seen})
+	return c.propose(record{Verdict: &v, Seen: seen})
 }
 
 // judgeNodes says which nodes are there. A silent one is an outage like any other: with an incident,

@@ -51,6 +51,7 @@ type clusterPage struct {
 	}
 	Targets []struct {
 		Status    string
+		Heartbeat struct{ Last_ping time.Time }
 		Locations []struct{ Node, Status string }
 		Days      []struct{ Checks int }
 	}
@@ -229,7 +230,7 @@ func (p *process) page() (page clusterPage) {
 
 func (p *process) sees(status string, locations int) bool {
 	page := p.page()
-	return len(page.Targets) == 1 && page.Targets[0].Status == status && len(page.Targets[0].Locations) == locations
+	return len(page.Targets) > 0 && page.Targets[0].Status == status && len(page.Targets[0].Locations) == locations
 }
 
 func (c *chaos) set(where map[string]bool, name string, on bool) {
@@ -293,8 +294,55 @@ func startChaos(t *testing.T, prepare ...func(*chaos)) *chaos {
 	return c
 }
 
+// call is a cron job's: it tries the nodes one after another, as "curl ... || curl ..." does.
+func (c *chaos) call() bool {
+	client := http.Client{Timeout: 10 * time.Second}
+	for _, p := range c.nodes {
+		r, err := http.NewRequest(http.MethodPost, "http://"+p.web+"/ping/job/0", strings.NewReader("all done"))
+		if err != nil {
+			c.t.Error(err)
+			return false
+		}
+		r.SetBasicAuth("", "a-secret-for-the-job")
+		if res, err := client.Do(r); err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// It also has a job that calls every few seconds, whatever happens to the nodes, until it stops at the end.
 func TestChaosTheLeaderIsKilledAndLosesItsDisk(t *testing.T) {
-	c := startChaos(t)
+	c := startChaos(t, func(c *chaos) {
+		for _, p := range c.nodes {
+			text, err := os.ReadFile(p.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := "  - {name: Job, type: heartbeat, period: 30s, grace: 5s, secret: a-secret-for-the-job}\ncluster:\n"
+			if err := os.WriteFile(p.config, []byte(strings.Replace(string(text), "cluster:\n", job, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	stop, stopped := make(chan struct{}), make(chan int)
+	go func() {
+		lost := 0
+		for {
+			if !c.call() {
+				lost++
+			}
+			select {
+			case <-stop:
+				stopped <- lost
+				return
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}()
 	c.set(c.down, "all", true)
 	c.wait(30*time.Second, "one alert about the outage", func() bool { return c.count("down Web") == 1 })
 	time.Sleep(time.Second)
@@ -329,9 +377,23 @@ func TestChaosTheLeaderIsKilledAndLosesItsDisk(t *testing.T) {
 		return false
 	})
 	c.wait(20*time.Second, "all three check again", func() bool { return left[0].sees("up", 3) })
-	if c.count("down Web") != 1 || c.count("recovered Web") != 1 {
+	if c.count("down Web") != 1 || c.count("recovered Web") != 1 || c.count("down Job") != 0 {
 		t.Errorf("alerts: %q", c.alerts)
 	}
+
+	close(stop)
+	if lost := <-stopped; lost > 0 {
+		t.Errorf("%d calls of the job weren't taken by any node", lost)
+	}
+	c.wait(10*time.Second, "every node knows the job's last call", func() bool {
+		last := c.nodes[0].page().Targets[1].Heartbeat.Last_ping
+		return !last.IsZero() && last.Equal(c.nodes[1].page().Targets[1].Heartbeat.Last_ping) && last.Equal(c.nodes[2].page().Targets[1].Heartbeat.Last_ping)
+	})
+	c.wait(60*time.Second, "the job stopped, and one alert says so", func() bool { return c.count("down Job") == 1 })
+	if !c.call() {
+		t.Error("the call of a job that is back wasn't taken")
+	}
+	c.wait(10*time.Second, "it is back", func() bool { return c.count("recovered Job") == 1 })
 }
 
 func TestChaosANodeIsCutOffAndThenTheMajorityIsGone(t *testing.T) {
