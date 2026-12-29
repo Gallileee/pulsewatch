@@ -316,6 +316,8 @@ type Target struct {
 	SecretFile string `yaml:"secret_file"`
 	// SecretSum is the secret's SHA-256.
 	SecretSum [sha256.Size]byte `yaml:"-"`
+	// These were written as 0.
+	zeroGrace, zeroMaxRun bool
 }
 
 var envVar = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -341,9 +343,15 @@ func Parse(data []byte) (*Config, error) {
 	if err := cfg.expand(); err != nil {
 		return nil, err
 	}
+	items := listItems(data)
+	for i := range cfg.Targets { // a grace of 0 isn't one that was left out
+		t := &cfg.Targets[i]
+		t.zeroGrace = t.Grace == 0 && i < len(items["targets"]) && hasKey(items["targets"][i], "grace")
+		t.zeroMaxRun = t.MaxRun == 0 && i < len(items["targets"]) && hasKey(items["targets"][i], "max_run")
+	}
 	cfg.defaults()
 	unread := cfg.readSecrets()
-	if err := errors.Join(unread, cfg.validate(listItems(data))); err != nil {
+	if err := errors.Join(unread, cfg.validate(items)); err != nil {
 		return nil, err
 	}
 	cfg.hideSecrets()

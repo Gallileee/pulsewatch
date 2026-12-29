@@ -38,6 +38,9 @@ var staticFiles embed.FS
 // Heartbeat is how often an idle event stream gets a comment, so proxies keep it open.
 var Heartbeat = 25 * time.Second
 
+// bodyWait is how long a request's body may take to come.
+var bodyWait = 5 * time.Second
+
 // Server is the web side. Set Title, PublicURL, Targets and Maintenance before serving; after
 // that, change them with Update.
 type Server struct {
@@ -317,6 +320,10 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		if r.ContentLength != 0 {
+			// Only a ping has a use for a body. One that never comes must not hold the connection.
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyWait))
+		}
 		next.ServeHTTP(w, r)
 	})
 }

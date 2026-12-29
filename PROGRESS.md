@@ -5,8 +5,9 @@
 Plan: docs/plans/2026-12-29-heartbeats.md. For users: the README's Heartbeats, docs/cluster.md.
 
 - `internal/heartbeat`: `State.Apply`, `Judge` and `Excuse` are plain functions of state, config and time. `Excuse` is
-  the hard part: which silence isn't the job's fault. Its simulation (500 seeds, 5,000 tried) found that maintenance with
-  a gap inside it, and one that runs into a gap, still blamed the job.
+  the hard part: which silence isn't the job's fault. An independent tester showed that a gap or window that keeps coming at
+  the deadline hid a dead job for ever; `State.limit` ends that, and the plan has the proof. `sim_test.go` checks both
+  sides with repeating outages, windows and crashes (`HEARTBEAT_SEEDS=60000 go test ./internal/heartbeat`; `HEARTBEAT_SEED=n` for one).
 - A ping goes to the store (and to the disk before the answer); the target's loop is woken and judges. The
   verdict takes the way of any other, `monitor.Judge` and `Accept`, with one failure opening an incident.
 - `check.Pending` is a new status: no `pulsewatch_up`, not in the uptime, not seen by the incident tracker.

@@ -245,6 +245,47 @@ func TestMaintenanceOfAHeartbeat(t *testing.T) {
 	j.alerted("down: no ping since 1 Dec 2026, 12:00 UTC")
 }
 
+// Every way to end a window early: the job that was left out in it gets its hour all the same.
+func TestMaintenanceThatIsCutShort(t *testing.T) {
+	const window = "}\nmaintenance:\n  - {title: Move, start: 2026-12-01T12:50:00Z, end: 2026-12-01T18:00:00Z"
+	for name, next := range map[string]string{
+		"taken out": "", "its end moved to the past": strings.Replace(window, "T18:00", "T13:30", 1),
+	} {
+		clk := clock.NewFake(t0)
+		j := watchJob(t, clk, "", "period: 1h, grace: 10m"+window)
+		j.is(check.Pending)
+		j.ping("")
+		j.is(check.Up)
+		j.pass(100 * time.Minute)
+		j.is(check.Maintenance)
+		if err := j.r.reload(context.Background(), parse(t, strings.Replace(j.yaml, window, next, 1))); err != nil {
+			t.Fatal(err)
+		}
+		j.is(check.Up)
+		j.pass(66 * time.Minute)
+		if last, _ := j.r.store.Last("backup"); last.Status != check.Up || len(j.hook.received()) > 0 {
+			t.Errorf("%s: %s (%s), alerts %v", name, last.Status, last.Message, j.hook.received())
+		}
+		j.pass(6 * time.Minute)
+		j.is(check.Down)
+		j.stop()
+	}
+}
+
+// A dead job behind a window that comes every night, on the way through the whole program.
+func TestADeadJobBehindDailyMaintenance(t *testing.T) {
+	clk := clock.NewFake(t0)
+	j := watchJob(t, clk, "", "period: 24h, grace: 1h}\nmaintenance:\n  - {title: Nightly, start: 2026-12-01T12:30:00Z, end: 2026-12-01T13:30:00Z, repeat: daily")
+	j.is(check.Pending)
+	j.ping("")
+	j.is(check.Up)
+	j.pass(50 * time.Hour)
+	j.is(check.Up)
+	j.pass(6 * time.Hour)
+	j.is(check.Down)
+	j.alerted("down: no ping since 1 Dec 2026, 12:00 UTC")
+}
+
 func TestOnceRefusesHeartbeats(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pulsewatch.yaml")
 	if err := os.WriteFile(path, []byte("targets:\n  - {name: Backup, type: heartbeat, period: 1h, secret: "+jobSecret+"}\n"), 0o600); err != nil {

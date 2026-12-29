@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -37,10 +38,10 @@ func (t *Target) heartbeatProblems() []string {
 	case period < MinPeriod || period > MaxPeriod:
 		add("period must be between %s and 366 days", MinPeriod)
 	}
-	if grace := time.Duration(t.Grace); grace < 0 || grace > MaxGrace {
+	if grace := time.Duration(t.Grace); t.zeroGrace || grace < 0 || grace > MaxGrace {
 		add("grace must be more than 0 and at most 31 days")
 	}
-	if run := time.Duration(t.MaxRun); run < 0 || run > MaxGrace {
+	if run := time.Duration(t.MaxRun); t.zeroMaxRun || run < 0 || run > MaxGrace {
 		add("max_run must be more than 0 and at most 31 days")
 	}
 	switch {
@@ -80,23 +81,32 @@ func (c *Config) readSecrets() error {
 	return errors.Join(errs...)
 }
 
+// readSecret's errors don't name the path: a secret_file: ${SECRET} by mistake has the secret there.
 func readSecret(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", withoutPath(err)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
 	switch text := strings.TrimSpace(string(data)); {
 	case err != nil:
-		return "", err
+		return "", withoutPath(err)
 	case len(data) > maxSecretFile:
-		return "", fmt.Errorf("%s is too long for a secret", path)
+		return "", errors.New("it is too long for a secret")
 	case text == "":
-		return "", fmt.Errorf("%s is empty", path)
+		return "", errors.New("it is empty")
 	default:
 		return text, nil
 	}
+}
+
+func withoutPath(err error) error {
+	var at *fs.PathError
+	if errors.As(err, &at) {
+		return at.Err
+	}
+	return err
 }
 
 // hideSecrets leaves only the secrets' sums, so nothing that prints or saves a target can give one away.

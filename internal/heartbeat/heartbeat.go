@@ -33,15 +33,30 @@ type Signal struct {
 	// Code is the exit code that came with a failure, 0 if none did.
 	Code int `json:"code,omitempty"`
 
-	// The rest is for an excuse.
-
-	// NotBefore: silence doesn't count until then.
-	NotBefore time.Time `json:"not_before,omitzero"`
-	// Allowed is the config's period and grace, which the state was judged by from now on.
-	Allowed time.Duration `json:"allowed_ns,omitempty"`
+	// The rest is for an excuse: what replaces the state's, and which run it was made for. When the job
+	// calls in between, the excuse is void.
+	Excuses *Excuses  `json:"excuses,omitempty"`
+	Last    time.Time `json:"last,omitzero"`
+	Started time.Time `json:"started,omitzero"`
 	// ForgetRun and ForgetFailure drop the run that is going on, and the failure reported last.
 	ForgetRun     bool `json:"forget_run,omitempty"`
 	ForgetFailure bool `json:"forget_failure,omitempty"`
+}
+
+// Excuses is what doesn't count against a job, most of it since its last call.
+type Excuses struct {
+	// NotBefore: silence isn't an outage until then, unless the job used up what it has in all (see limit).
+	NotBefore time.Time `json:"not_before,omitzero"`
+	// Lost is how long the job couldn't be heard, as far as that mattered, up to LostUntil.
+	Lost      time.Duration `json:"lost_ns,omitempty"`
+	LostUntil time.Time     `json:"lost_until,omitzero"`
+	// Allowed is the period and grace of the config at the last check, Least the shortest since the call.
+	Allowed time.Duration `json:"allowed_ns,omitempty"`
+	Least   time.Duration `json:"least_ns,omitempty"`
+	// Planned is since when the job is in maintenance.
+	Planned time.Time `json:"planned,omitzero"`
+	// Forgiven: a failure was forgotten, and no run went well since. The next one counts.
+	Forgiven bool `json:"forgiven,omitempty"`
 }
 
 // State is what is known about a job.
@@ -55,9 +70,8 @@ type State struct {
 	// Run is how long that run took, 0 if its start wasn't told.
 	Run time.Duration `json:"run_ns,omitempty"`
 	// Started is when the run that is going on began.
-	Started   time.Time     `json:"started,omitzero"`
-	NotBefore time.Time     `json:"not_before,omitzero"`
-	Allowed   time.Duration `json:"allowed_ns,omitempty"`
+	Started time.Time `json:"started,omitzero"`
+	Excuses
 	// Seen are the IDs of the latest signals.
 	Seen []string `json:"seen,omitempty"`
 }
@@ -75,8 +89,10 @@ func (s State) Apply(sig Signal) State {
 		s.Seen = append(slices.Clone(s.Seen[max(0, len(s.Seen)-remembered+1):]), sig.ID)
 	}
 	if sig.Kind == Excused {
-		s.Allowed = sig.Allowed
-		s.NotBefore = sig.NotBefore
+		if sig.Excuses == nil || !sig.Last.Equal(s.Last) || !sig.Started.Equal(s.Started) {
+			return s
+		}
+		s.Excuses = *sig.Excuses
 		// A clock that was ahead and is right again: nothing was heard in the future.
 		for _, t := range []*time.Time{&s.First, &s.Last, &s.Started} {
 			if t.After(sig.At) {
@@ -104,24 +120,39 @@ func (s State) Apply(sig Signal) State {
 	if !s.Started.IsZero() {
 		s.Run = max(0, sig.At.Sub(s.Started))
 	}
-	s.Last, s.Started, s.NotBefore = sig.At, time.Time{}, time.Time{}
+	s.Last, s.Started = sig.At, time.Time{}
 	s.Failed, s.Code = sig.Kind == Fail, sig.Code
+	s.Excuses = Excuses{Allowed: s.Allowed, Least: s.Allowed, Planned: s.Planned, Forgiven: s.Forgiven && s.Failed}
 	return s
 }
 
 // Allowed is how long after the end of a run the next one may end.
 func Allowed(t config.Target) time.Duration { return time.Duration(t.Period + t.Grace) }
 
+// since is what the silence is counted from.
+func (s State) since() time.Time {
+	if s.Last.IsZero() {
+		return s.First // not Started: a job that hangs every day starts every day
+	}
+	return s.Last
+}
+
+// limit is when silence is an outage whatever excuses there are: when the job could be heard for two
+// periods and graces since its last call. That is one run that got lost, and the next one.
+func (s State) limit(allowed time.Duration) time.Time {
+	return s.since().Add(2*allowed + unsure + s.Lost)
+}
+
 // Deadline is when silence becomes an outage; zero while no ping was ever heard.
 func (s State) Deadline(allowed time.Duration) time.Time {
 	if s.First.IsZero() {
 		return time.Time{}
 	}
-	from := s.Last
-	if from.IsZero() {
-		from = s.First // not Started: a job that hangs every day starts every day
+	due, limit := latest(s.since().Add(allowed), s.NotBefore), s.limit(allowed)
+	if due.After(limit) {
+		return limit
 	}
-	return latest(from.Add(allowed), s.NotBefore)
+	return due
 }
 
 // runDeadline is when the run that is going on should be over; zero without one, or without max_run.
@@ -174,10 +205,14 @@ func Judge(t config.Target, s State, now time.Time) check.Result {
 
 const (
 	// Deaf is a time without a check so long that a job may have given up on its ping: Pulsewatch was
-	// off, or the machine asleep. Through a shorter one, the ping's retries should last.
-	Deaf = 3 * time.Minute
+	// off, or the machine asleep. Through a shorter one, the ping's retries last: curl --retry 7 goes on for 127 s.
+	Deaf = 90 * time.Second
 	// settle is the time for those retries.
 	settle = 2 * time.Minute
+	// unsure is how much of the time without a check Pulsewatch may have been there: up to a minute since
+	// the last check, and another since the last save, when it crashed. So much isn't counted as lost, or one
+	// that crashes all the time would never notice anything; and the limit is as much later.
+	unsure = 2 * time.Minute
 	// skew is how far in the future a ping may be before the clock is taken for set back.
 	skew = time.Minute
 )
@@ -189,6 +224,10 @@ const (
 //   - The config gives it less time than before: the new time begins now.
 //   - The clock was set back.
 //
+// All that is bounded by State.limit, whatever comes how often. A job of which no two runs in a row get lost,
+// each in a gap of its own, is never blamed; one that is dead is down once it was listened to for
+// 2 x (period + grace) + 2 minutes.
+//
 // checked is the target's last check, zero if there was none. began is whether Pulsewatch (or the node
 // that leads) begins now, so that a short time without a check matters too.
 func Excuse(t config.Target, s State, windows []config.Maintenance, checked, now time.Time, began bool) (Signal, bool) {
@@ -199,55 +238,86 @@ func Excuse(t config.Target, s State, windows []config.Maintenance, checked, now
 	if was == 0 {
 		was = allowed
 	}
-	sig := Signal{Kind: Excused, At: now, Allowed: allowed, NotBefore: s.NotBefore}
-	excused := s.Allowed != allowed
-	if limit := now.Add(max(allowed, settle)); s.NotBefore.After(limit) {
-		sig.NotBefore, excused = limit, true
+	e := s.Excuses
+	sig := Signal{Kind: Excused, At: now, Excuses: &e, Last: s.Last, Started: s.Started}
+	due, run := s.Deadline(was), s.runDeadline(time.Duration(t.MaxRun))
+
+	// The clock.
+	back := false
+	for _, at := range []time.Time{s.First, s.Last, s.Started, s.LostUntil, s.Planned} {
+		back = back || at.After(now.Add(skew))
 	}
-	for _, at := range []time.Time{s.First, s.Last, s.Started} {
-		excused = excused || at.After(now.Add(skew))
+	if back {
+		e.LostUntil, e.Planned = earliest(e.LostUntil, now), earliest(e.Planned, now)
 	}
-	extend := func(until time.Time) {
-		sig.NotBefore, excused = latest(sig.NotBefore, until), true
+	if limit := now.Add(max(allowed, settle)); e.NotBefore.After(limit) {
+		e.NotBefore = limit
 	}
 
-	due, run := s.Deadline(was), s.runDeadline(time.Duration(t.MaxRun))
-	if allowed < was && due.After(now) {
-		extend(now.Add(allowed))
+	// The config. Only what is shorter than anything since the last call gets new time: the nodes of a
+	// cluster may differ, and lead in turns.
+	e.Allowed = allowed
+	least := s.Least
+	if least == 0 {
+		least = was
 	}
-	// missed excuses the time from..to, in which a ping may have got lost for good.
-	missed := func(from, to time.Time) {
+	e.Least = min(least, allowed)
+	if allowed < least && due.After(now) {
+		until := now.Add(allowed)
+		e.NotBefore = latest(e.NotBefore, until)
+		e.Lost = max(e.Lost, until.Sub(s.since())-2*allowed-unsure)
+	}
+
+	// missed excuses the time from..to, in which a ping may have got lost for good. count is how much of it,
+	// after what was counted before, is surely lost.
+	missed := func(from, to time.Time, count func(from time.Time) time.Duration) {
 		if !s.Started.IsZero() && (run.IsZero() || run.After(from)) {
-			sig.ForgetRun, excused = true, true
+			sig.ForgetRun = true
 		}
-		// A run may end a little earlier than the last one: as much as it may be late. After an excuse, nobody
-		// knows when the next one is due.
-		unknown := due.Equal(s.NotBefore)
+		// A run may end a little earlier than the last one: as much as it may be late. After an excuse, or
+		// while the first one is going on, nobody knows when that is.
+		unknown := !s.NotBefore.IsZero() || s.Last.IsZero()
 		if due.After(from) && (unknown || due.Add(-2*time.Duration(t.Grace)).Before(to)) {
-			extend(to.Add(allowed))
+			e.NotBefore = latest(e.NotBefore, to.Add(allowed))
+			e.Lost += count(latest(latest(from, s.since()), e.LostUntil))
+			e.LostUntil = to
 		}
 	}
-	if checked.IsZero() {
-		return sig, excused
+	gap := time.Duration(0)
+	if !checked.IsZero() {
+		gap = now.Sub(checked)
 	}
-	window, ended := config.InMaintenance(windows, t.ID, checked)
-	ended = ended && !now.Before(window.End.Time)
-	switch gap := now.Sub(checked); {
-	case gap > Deaf && ended:
-		missed(window.Start.Time, now) // one after the other, without a check in between
+	window, planned := config.InMaintenance(windows, t.ID, now)
+	switch {
+	case !e.Planned.IsZero() && planned: // its end will excuse all of it
+	case !e.Planned.IsZero(): // over, as planned or because the config says so now
+		from := e.Planned
+		missed(from, now, func(from time.Time) time.Duration {
+			return max(0, checked.Sub(from)) + max(0, now.Sub(latest(checked, from))-unsure)
+		})
+		// Once: a job that fails in the maintenance of every night has to be noticed.
+		if s.Failed && !s.Last.Before(from) && !s.Forgiven {
+			sig.ForgetFailure, e.Forgiven = true, true
+		}
+		e.Planned = time.Time{}
 	case gap > Deaf:
-		missed(checked, now)
-	case ended:
-		missed(window.Start.Time, window.End.Time)
+		missed(checked, now, func(from time.Time) time.Duration { return max(0, now.Sub(from)-unsure) })
 	}
-	if ended && s.Failed && !s.Last.Before(window.Start.Time) && s.Last.Before(window.End.Time) {
-		sig.ForgetFailure, excused = true, true
+	if planned && e.Planned.IsZero() {
+		e.Planned = latest(window.Start.Time, earliest(checked, now)) // what was before is judged already
 	}
-	if began {
+	if began || gap > time.Duration(t.Interval)+10*time.Second {
 		until := now.Add(min(settle, allowed))
 		if (due.After(checked) && due.Before(until)) || (run.After(checked) && run.Before(until)) {
-			extend(until)
+			e.NotBefore = latest(e.NotBefore, until)
 		}
 	}
-	return sig, excused
+	return sig, back || sig.ForgetRun || sig.ForgetFailure || e != s.Excuses
+}
+
+func earliest(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

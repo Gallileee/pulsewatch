@@ -49,9 +49,9 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
   - **DNS:** resolve a name, optionally to one of `expect_addresses`.
   - **TCP:** connect to `host:port`, for what doesn't speak HTTP: a database, a mail server. It
     sends nothing, so it says that the port is open, not that the service behind it works.
+    `degraded_after` applies to the time it takes to connect.
   - **Heartbeats:** the other way round, for a cron job or a backup, which has no address to ask. The job
     calls Pulsewatch after each run, and silence is an outage. See [Heartbeats](#heartbeats).
-    `degraded_after` applies to the time it takes to connect.
 - **Schedule:** each target runs at its own interval (at least 5 s), with a timeout. The
   targets start spread over their interval, and at most `max_concurrent` checks run at once.
 - **Incidents:** an incident opens after `failures_to_open` failed checks in a row (2 by
@@ -383,11 +383,14 @@ How it is judged:
   doesn't apply. One good call brings it back.
 - **A `start` doesn't count as a sign of life:** a job that hangs every night is down although it starts every
   night.
-- **While Pulsewatch was off** (or its machine asleep) for more than 3 minutes, a call may have been lost. If one could have been due in that
+- **While Pulsewatch was off** (or its machine asleep) for more than 90 seconds, a call may have been lost. If one could have been due in that
   time, the job gets until its next run: `period` and `grace` from when Pulsewatch is back. So a restart raises no
   false alarm, but a job that died in that very time is noticed one run later. What was down before stays down.
+- **There is an end to that,** also when Pulsewatch restarts every night, or a window repeats: a silent job is down at the
+  latest when Pulsewatch has listened to it, outside maintenance, for twice `period` and `grace` and 2 minutes since its last
+  call. A job that runs is only blamed if two of its runs in a row get lost, each in a gap of its own.
 - **Planned maintenance** works in the same way: a run that was left out because of it, or failed in it, is
-  forgiven, and the next one counts.
+  forgiven, and the next one counts, also when the window ends early. Two failures in a row count, if both were in maintenance too.
 - **Shorten the `period`,** and the job has the new time from the reload on. A new name is a new target,
   with a new path.
 - **Uptime** is the share of time that the job was fine, not of its runs. A period is a plain length of
@@ -395,8 +398,8 @@ How it is judged:
 
 An answer of `200 ok` means that the call is on the disk, if there is a `data_file` (in a cluster, on a majority of the nodes); `503` means
 try again, and curl does. `404` is for a wrong secret and an unknown target alike. A target takes 10 calls at once and
-then one in 3 seconds; more get `429`. Pulsewatch keeps only the secret's SHA-256, so it can't get into a page, a log or
-the history.
+then one in 3 seconds; more get `429`. Pulsewatch keeps only the secret's SHA-256, so it can't get into a page or
+the history, and takes it out of what the job sends along, also in base64, before that is logged.
 
 `-once` refuses a config with heartbeats: nobody is there to be called.
 
@@ -633,7 +636,8 @@ Some decisions:
 - **A lost call is never held against the job.** After a gap Pulsewatch can't tell a dead job from one that called
   in vain, and one false alarm a week teaches people to ignore the true ones. So it waits for one more run.
   A test runs 500 made-up jobs, each through its own mix of restarts, long gaps and maintenance, and checks that a good
-  one is never down and a dead one always noticed. It found two mistakes in the first version.
+  one is never down and a dead one always noticed within that limit. The limit came from an independent test: at first a
+  reboot at the same time every night hid a dead job for ever.
 - **Only one dependency,** `gopkg.in/yaml.v3`. Everything else is the standard library.
 
 ## Development

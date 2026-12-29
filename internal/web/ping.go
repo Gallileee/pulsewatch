@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"strconv"
@@ -85,7 +86,8 @@ func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
 		if s.Log != nil {
 			s.Log.Warn("ping not recorded", "target", id, "signal", signal.Kind, "error", err)
 		}
-		w.Header().Set("Retry-After", "5")
+		// No Retry-After: curl would come that often, and give up long before its own waits, each twice as
+		// long as the last, are over.
 		http.Error(w, "not recorded: try again", http.StatusServiceUnavailable)
 		return
 	}
@@ -146,26 +148,60 @@ func signalOf(name string) (heartbeat.Signal, bool) {
 // secret is taken out.
 func messageOf(w http.ResponseWriter, r *http.Request, secret string) string {
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = rc.SetReadDeadline(time.Now().Add(bodyWait))
 	body, err := io.ReadAll(io.LimitReader(r.Body, pingBody))
 	if err == nil {
 		_ = rc.SetReadDeadline(time.Time{}) // else it would end the request while a cluster takes the ping
 	}
-	text := strings.ReplaceAll(strings.ToValidUTF8(string(body), "?"), secret, "[secret]")
-	// Cut off at the limit, its start may be left at the end.
-	for n := min(len(secret), len(text)); len(body) == pingBody && n >= 4; n-- {
-		if strings.HasSuffix(text, secret[:n]) {
-			text = text[:len(text)-n]
-			break
-		}
-	}
+	text := withoutSecret(string(body), secret)
 	text = strings.TrimSpace(strings.Map(func(c rune) rune {
 		if unicode.IsControl(c) {
 			return ' '
 		}
 		return c
-	}, text))
+	}, strings.ToValidUTF8(text, "?")))
 	return clip(text, pingMessage)
+}
+
+// withoutSecret masks the secret, as it is and in base64, as curl -v shows a Basic header. The text may begin or
+// end in the middle of it: the job may send only the last lines, and the body may be cut off.
+func withoutSecret(text, secret string) string {
+	const mask = "[secret]"
+	forms := []string{secret}
+	for _, encoding := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+		for before := range 3 { // where in a group of three bytes it begins, after a user name of any length
+			whole := encoding.EncodeToString([]byte(strings.Repeat("x", before) + secret))
+			first := (before*8 + 5) / 6 // the characters that only the secret decides
+			last := (before + len(secret)) * 8 / 6
+			forms = append(forms, whole[first:last])
+		}
+	}
+	for _, form := range forms {
+		text = strings.ReplaceAll(text, form, mask)
+	}
+	start, end := 0, 0
+	for _, form := range forms {
+		for n := len(form) - 1; n > start; n-- {
+			if strings.HasPrefix(text, form[len(form)-n:]) {
+				start = n
+				break
+			}
+		}
+		for n := len(form) - 1; n > end; n-- {
+			if strings.HasSuffix(text, form[:n]) {
+				end = n
+				break
+			}
+		}
+	}
+	// A few letters may be there by chance, and tell nothing.
+	if end >= 4 {
+		text = text[:len(text)-end] + mask
+	}
+	if start >= 4 && start <= len(text) {
+		text = mask + text[start:]
+	}
+	return text
 }
 
 // take uses up one ping of the target's, or says how long to wait for the next one.

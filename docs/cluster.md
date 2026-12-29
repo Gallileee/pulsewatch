@@ -63,9 +63,12 @@ A cron job calls any one node ([Heartbeats](../README.md#heartbeats)). To go on 
 the next:
 
 ```bash
-ping() { curl -fsS -m 10 --retry 2 --retry-connrefused -H @/etc/pulsewatch-backup "https://$1/ping/nightly-backup/$2"; }
+ping() { curl -fsS -m 10 -H @/etc/pulsewatch-backup "https://$1/ping/nightly-backup/$code"; }
 /usr/local/bin/backup.sh; code=$?
-ping prague.example.com $code || ping frankfurt.example.com $code || ping helsinki.example.com $code
+for wait in 0 5 10 20 40 60; do   # over two minutes, as curl --retry 7 does with one address
+  sleep $wait
+  ping prague.example.com || ping frankfurt.example.com || ping helsinki.example.com && break
+done
 ```
 
 - **The answer `ok` means that a majority of the nodes has the call,** so it can't get lost any more. The node
@@ -76,7 +79,8 @@ ping prague.example.com $code || ping frankfurt.example.com $code || ping helsin
 - **The leader alone judges the jobs,** by what is in the log: the other nodes asked nobody, so there is
   nothing to vote about, and the card shows no locations.
 - **While there was no majority,** no node took calls. That time doesn't count against a job, as if a
-  single Pulsewatch had been off.
+  single Pulsewatch had been off: after more than 90 seconds without a majority a job has until its next run, and through
+  a shorter time the tries above last. So a job should go on trying for two minutes.
 - `period` and `grace` should be the same in every config; while they differ, the page says so.
 
 ## Security

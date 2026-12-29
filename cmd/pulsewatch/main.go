@@ -304,6 +304,13 @@ func listenAndRun(ctx context.Context, r *runner, reloads <-chan os.Signal, load
 		go func() { clusterErr <- r.cluster.Run(clusterCtx) }()
 	}
 	if dataFile != "" {
+		if r.store.HasHeartbeats() {
+			// What the jobs were excused for at the start: one that crashes within a minute, again and again,
+			// would otherwise begin with the same excuse each time.
+			if err := r.store.SaveChanges(dataFile); err != nil {
+				log.Error("saving the history", "error", err)
+			}
+		}
 		go saveLoop(ctx, r.store, dataFile, log)
 	}
 

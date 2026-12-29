@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -165,7 +168,7 @@ func TestAPingThatIsNotRecorded(t *testing.T) {
 	p := newPinged()
 	p.fail = errors.New("the disk is full at /secret/place")
 	w := p.send("GET", "/ping/backup", "", nil)
-	if w.Code != 503 || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "disk") {
+	if w.Code != 503 || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), "disk") {
 		t.Errorf("%d %v %s", w.Code, w.Header(), w.Body)
 	}
 }
@@ -179,6 +182,11 @@ func TestTheMessageGoesToTheLogOnly(t *testing.T) {
 		"not text":     {"\xff\xfe!", "message=?!"},
 		"huge":         {strings.Repeat("b", 1<<20), "message=bbb"},
 		"cut in it":    {strings.Repeat(" ", pingBody-10) + pingSecret, "msg=ping"},
+		"its end":      {pingSecret[7:] + " was wrong", `message="[secret] was wrong"`},
+		"its start":    {"with " + pingSecret[:9], `message="with [secret]"`},
+		"base64":       {"> Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(":"+pingSecret)), "[secret]"},
+		"a user":       {"Basic " + base64.StdEncoding.EncodeToString([]byte("me:"+pingSecret)) + " x", "[secret]"},
+		"base64, cut":  {"Basic " + base64.StdEncoding.EncodeToString([]byte("job:" + pingSecret))[:20], "[secret]"},
 		"nothing":      {"", "exit_code=0\n"},
 		"a fake field": {"x target=other", `message="x target=other"`},
 	} {
@@ -190,8 +198,46 @@ func TestTheMessageGoesToTheLogOnly(t *testing.T) {
 		if !strings.Contains(log, test.want) {
 			t.Errorf("%s: %.300s, want %.100s", name, log, test.want)
 		}
-		if strings.Contains(log, pingSecret[:8]) {
+		found := strings.Contains(log, pingSecret[:8]) || strings.Contains(log, pingSecret[len(pingSecret)-8:])
+		for i := range 3 {
+			encoded := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", i) + pingSecret))
+			found = found || strings.Contains(log, encoded[4:12]) || strings.Contains(log, encoded[16:24])
+		}
+		if found {
 			t.Errorf("%s: the log has the secret: %.300s", name, log)
+		}
+	}
+}
+
+// A body that stops in the middle of the secret, and one that nobody may send, on a real connection.
+func TestABodyThatStalls(t *testing.T) {
+	defer func(usual time.Duration) { bodyWait = usual }(bodyWait)
+	bodyWait = 200 * time.Millisecond
+	p := newPinged()
+	server := httptest.NewServer(p.Handler())
+	defer server.Close()
+	send := func(path, authorization, body string) (string, time.Duration) {
+		conn, err := net.Dial("tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		start := time.Now()
+		_ = conn.SetDeadline(start.Add(10 * time.Second))
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: 1000\r\n\r\n%s", path, authorization, body)
+		answer, _ := io.ReadAll(conn) // until the server closes it
+		return string(answer), time.Since(start)
+	}
+	answer, took := send("/ping/backup", pingSecret, "token "+pingSecret[:12])
+	if !strings.HasPrefix(answer, "HTTP/1.1 200") || took > 5*time.Second {
+		t.Errorf("a ping with a body that stalls: %.40q after %s", answer, took)
+	}
+	if strings.Contains(p.log.String(), pingSecret[:8]) || !strings.Contains(p.log.String(), "[secret]") {
+		t.Errorf("the log: %s", &p.log)
+	}
+	for _, path := range []string{"/ping/backup", "/nothing"} {
+		if answer, took := send(path, "wrong", "x"); took > 5*time.Second {
+			t.Errorf("%s: a stranger held the connection for %s: %.40q", path, took, answer)
 		}
 	}
 }
