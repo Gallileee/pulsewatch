@@ -1,19 +1,23 @@
 # Changelog
 
-## Unreleased
+## v0.14.0 — Heartbeats for cron jobs and backups (2026-12-29)
 
 - **Heartbeats:** a target of `type: heartbeat` isn't checked. A cron job or a backup calls
   `/ping/<target>` after each run, and silence for longer than its `period` and `grace` is an outage. The job
   can also say that it failed (`/fail`, or its exit code, `/ping/<target>/$?`) and when it begins (`/start`, for the
   run's length and a limit, `max_run`). Each has its own `secret`, sent in a header. Before the first call it is
   "waiting for the first ping", which is no outage. Time in which Pulsewatch was off, or the job was in planned
-  maintenance, isn't held against it. New metrics, a panel on the Grafana dashboard, and `heartbeat` in
-  `/api/status`. See the README's [Heartbeats](README.md#heartbeats).
+  maintenance, isn't held against it, but only up to a limit: a silent job is down at the latest once Pulsewatch has
+  listened to it for twice its `period` and `grace`, and two minutes. New metrics, a panel on the Grafana dashboard, and `heartbeat` in
+  `/api/status`. See the README's [Heartbeats](https://github.com/Gallileee/pulsewatch/blob/v0.14.0/README.md#heartbeats).
 - **In a cluster** a job calls any one node, and gets its answer when a majority of the nodes has the call; a node
   that is cut off answers 503. **Update all nodes before you add the first heartbeat:** v0.13.0 doesn't know the new
   entries in the log, and stops when it finds one.
 - To go back to v0.13.0, take the heartbeats out of the config; the history file still loads there.
+- A request whose body never arrives is answered after 5 seconds, on every page.
 - The demo has two jobs that call.
+- Tried with simulated jobs and with real processes that were killed and cut off, on one machine: not yet with real cron jobs
+  over days, nor on servers far apart.
 
 ## v0.13.0 — Several Pulsewatches as one (2026-12-28)
 
