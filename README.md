@@ -327,6 +327,9 @@ targets:
 | `/ping/nightly-backup/fail` | a run failed |
 | `/ping/nightly-backup/$?` | the exit code: 0 is well, 1 to 255 a failure |
 
+If the job waits for `/start` with retries, make `grace` longer than about two minutes: while Pulsewatch is briefly away, the
+retries hold up the run itself.
+
 The secret goes into a header, `Authorization: Bearer <secret>`, never into the address, which ends up in the
 logs of proxies and in chats, where link previews open it. For a tool that only takes a URL, write
 `https://:<secret>@status.example.com/ping/nightly-backup`: it sends the secret as a password in a header. Use
