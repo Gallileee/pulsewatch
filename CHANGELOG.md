@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A cluster can be updated without a gap.** A leader that is stopped (SIGTERM, Ctrl+C) hands over to another node
+  before it goes. Until now the others noticed only by its silence, and for 2 to 4 seconds there were no verdicts and
+  no alerts, and a job's call had to wait. A crash still takes that long. The hand-over needs a majority without the
+  leader, so a cluster of two has none.
+- After a crash, the calls of jobs that wait for an answer go to the new leader at once, not up to 2 seconds later.
+- **Fixed:** a node that lost its disk within the first moments of a new cluster, after it had voted and before
+  anything was in the log, could vote a second time in the same election. Two nodes could then both lead. Found by the
+  simulation.
+- **Updating from v0.14.0:** one node after another, as always. v0.14.0 doesn't know the hand-over: while such nodes
+  are left, a leader waits 2 seconds for them and then stops as before. Start a *new* cluster with the same version on every node.
 - **The static page says how often it is really checked** ("Checked about every 5 hours"), measured from its history.
   It said "every few minutes" whatever the schedule did, and GitHub Actions drops most runs of a frequent one. The
   README no longer promises 5 minutes for that setup.

@@ -204,6 +204,7 @@ func (p *process) run() {
 	defer log.Close()
 	p.cmd = exec.Command(p.c.bin, "-config", p.config)
 	p.cmd.Stdout, p.cmd.Stderr = log, log
+	canBeStopped(p.cmd)
 	if err := p.cmd.Start(); err != nil {
 		p.c.t.Fatal(err)
 	}
@@ -216,6 +217,18 @@ func (p *process) kill() {
 		_ = p.cmd.Wait()
 		p.cmd = nil
 	}
+}
+
+// stop asks it to end, as an update does, and waits until it has.
+func (p *process) stop() {
+	p.c.t.Helper()
+	if err := terminate(p.cmd); err != nil {
+		p.c.t.Fatal(err)
+	}
+	if err := p.cmd.Wait(); err != nil {
+		p.c.t.Errorf("%s ended with %v", p.name, err)
+	}
+	p.cmd = nil
 }
 
 func (p *process) page() (page clusterPage) {
@@ -314,20 +327,84 @@ func (c *chaos) call() bool {
 	return false
 }
 
-// It also has a job that calls every few seconds, whatever happens to the nodes, until it stops at the end.
-func TestChaosTheLeaderIsKilledAndLosesItsDisk(t *testing.T) {
-	c := startChaos(t, func(c *chaos) {
-		for _, p := range c.nodes {
-			text, err := os.ReadFile(p.config)
-			if err != nil {
-				t.Fatal(err)
+// withJob gives every node a heartbeat.
+func withJob(c *chaos) {
+	for _, p := range c.nodes {
+		text, err := os.ReadFile(p.config)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		job := "  - {name: Job, type: heartbeat, period: 30s, grace: 5s, secret: a-secret-for-the-job}\ncluster:\n"
+		if err := os.WriteFile(p.config, []byte(strings.Replace(string(text), "cluster:\n", job, 1)), 0o600); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+}
+
+// Every node is restarted, one after another and the leader each time, as for a new version. Nobody should
+// notice: not a job that calls all the time, nor whoever waits for the alert about an outage.
+func TestChaosARollingUpdateGoesUnnoticed(t *testing.T) {
+	c := startChaos(t, withJob)
+	c.set(c.down, "all", true)
+	c.wait(30*time.Second, "one alert about the outage", func() bool { return c.count("down Web") == 1 })
+
+	stop, slowest := make(chan struct{}), make(chan time.Duration)
+	go func() {
+		longest := time.Duration(0)
+		for {
+			began := time.Now()
+			if !c.call() {
+				t.Error("no node took the job's call")
 			}
-			job := "  - {name: Job, type: heartbeat, period: 30s, grace: 5s, secret: a-secret-for-the-job}\ncluster:\n"
-			if err := os.WriteFile(p.config, []byte(strings.Replace(string(text), "cluster:\n", job, 1)), 0o600); err != nil {
-				t.Fatal(err)
+			longest = max(longest, time.Since(began))
+			select {
+			case <-stop:
+				slowest <- longest
+				return
+			case <-time.After(500 * time.Millisecond): // a node takes ten at once, and then one in 3 seconds
 			}
 		}
-	})
+	}()
+	for range 3 {
+		var leader *process
+		c.wait(10*time.Second, "all agree on a leader", func() bool {
+			name := c.nodes[0].page().Cluster.Leader
+			for _, p := range c.nodes {
+				if p.name == name {
+					leader = p
+				}
+			}
+			return name != "" && c.nodes[1].page().Cluster.Leader == name && c.nodes[2].page().Cluster.Leader == name
+		})
+		began := time.Now()
+		leader.stop()
+		t.Logf("%s stopped in %s", leader.name, time.Since(began))
+		c.wait(time.Second, "the others follow a new leader", func() bool { // an election would begin after two seconds
+			left := c.others(leader)
+			a, b := left[0].page().Cluster.Leader, left[1].page().Cluster.Leader
+			return a != "" && a != leader.name && a == b
+		})
+		leader.run()
+		c.wait(20*time.Second, leader.name+" is back", func() bool { return leader.page().Cluster.Majority && leader.sees("down", 3) })
+	}
+	close(stop)
+	if longest := <-slowest; longest > 1500*time.Millisecond {
+		t.Errorf("a call of the job took %s", longest)
+	} else {
+		t.Logf("the job's slowest call took %s", longest)
+	}
+	c.set(c.down, "all", false)
+	c.wait(30*time.Second, "one alert that it is over", func() bool { return c.count("recovered Web") == 1 })
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.alerts) != 2 {
+		t.Errorf("alerts: %q", c.alerts)
+	}
+}
+
+// It also has a job that calls every few seconds, whatever happens to the nodes, until it stops at the end.
+func TestChaosTheLeaderIsKilledAndLosesItsDisk(t *testing.T) {
+	c := startChaos(t, withJob)
 	stop, stopped := make(chan struct{}), make(chan int)
 	go func() {
 		lost := 0

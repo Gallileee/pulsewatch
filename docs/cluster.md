@@ -98,8 +98,11 @@ The names of the nodes are public, on the status page. Their addresses aren't.
   about thresholds, maintenance and alerts. While the targets or their intervals differ, the page says so; a target
   that only the leader lacks isn't judged until it has it. The history of a target is dropped when no node
   has it any more.
-- **A new version:** update one node after another. If a version ever changes the log's format, its notes
-  say so; an older node stops rather than misread it.
+- **A new version:** update one node after another, and wait until each is back. The order doesn't matter: a leader that
+  is stopped hands over first, which takes a few round trips between the nodes, so no check, alert or call is held up. It needs
+  a normal stop (`systemctl stop`, `docker stop`, Ctrl+C); after `kill -9` or a crash the others choose a new leader
+  within 2 to 4 seconds. If a version ever changes the log's format, its notes say so; an older node stops rather
+  than misread it.
 - **The first heartbeat:** update every node to a version that knows them first. An older one stops when it finds a
   call in the log.
 - **More or fewer nodes:** one at a time. Stop all, change `nodes` in every file, and start them. A new node
@@ -135,6 +138,11 @@ RAFT_SEEDS=20000 go test ./internal/raft -run EveryFault     # more clusters
 RAFT_SEED=27 go test ./internal/raft -run EveryFault         # that one again
 ```
 
+A leader that stops hands over (section 3.10 of [Ongaro's thesis](https://github.com/ongardie/dissertation)): it takes no
+more entries, waits until a majority of the *others* answers and one of them has the whole log, and tells that one to
+hold an election at once. The others vote for it although they still hear the old leader, which they otherwise never do.
+If an alert is on its way, it is sent and noted in the log first, or the next leader would send it again.
+
 The log doesn't hold what each node saw but the verdicts, about one per target and interval, each with all
 that decides what follows from it: the thresholds, the maintenance, the time. Applying one is what a single
 Pulsewatch does with a check, so all nodes come to the same history and incidents. Now and then the log is
@@ -145,4 +153,5 @@ was told about it); damage anywhere else stops the node, since voting with a log
 could change what was agreed on.
 
 `PULSEWATCH_CHAOS=1 go test ./cmd/pulsewatch -run Chaos -v` starts three real processes and kills the leader in
-an outage, takes its disk away, cuts a node off and removes the majority. CI does it for every change.
+an outage, takes its disk away, cuts a node off, removes the majority, and updates all nodes one after another. CI does it
+for every change.

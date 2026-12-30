@@ -187,7 +187,7 @@ type Cluster struct {
 	pieces    int       // of a history on its way that are there
 	cutOff    bool      // no leader for so long that the pages should say it
 	alarm     *notify.Alert
-	calls     map[string]chan struct{} // pings that came here and aren't in the log yet, by signal ID
+	calls     map[string]call // pings that came here and aren't in the log yet, by signal ID
 }
 
 type incoming struct {
@@ -240,7 +240,7 @@ func open(cfg config.Cluster, st *store.Store, version string, log *slog.Logger)
 	c := &Cluster{
 		cfg: cfg, version: version, log: log, store: st, disk: d, timing: usual, boot: rand.Text(), compact: compactAfter, piece: partSize,
 		in: make(chan incoming, 256), tried: make(chan attempt, 16), peers: map[string]*peer{}, sending: map[string]*delivery{},
-		latest: map[string]observation{}, present: map[string]heard{}, seen: map[string]*[]Seen{}, beats: map[string]*beat{}, calls: map[string]chan struct{}{}, leadSince: time.Now(),
+		latest: map[string]observation{}, present: map[string]heard{}, seen: map[string]*[]Seen{}, beats: map[string]*beat{}, calls: map[string]call{}, leadSince: time.Now(),
 		replayed: s.snap.Index + uint64(len(s.entries)), applied: s.snap.Index,
 	}
 	if s.snap.Index > 0 {
@@ -317,7 +317,7 @@ func (c *Cluster) offset() time.Duration {
 // something in the log can't be read.
 //
 // An alert that is on its way when stop ends is waited for, a little: the others should know that it
-// was sent.
+// was sent. Then the leader hands over, so that they needn't notice first that it is gone.
 func (c *Cluster) Run(stop context.Context) error {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(stop))
 	var wg sync.WaitGroup
@@ -353,8 +353,20 @@ func (c *Cluster) Run(stop context.Context) error {
 	defer tick.Stop()
 	var spoke time.Time
 	stopped, deadline := stop.Done(), time.Time{}
+	var handed time.Time // when it began to hand over
 	for {
-		if !deadline.IsZero() && (!c.busy() || time.Now().After(deadline)) {
+		if !deadline.IsZero() && handed.IsZero() && (!c.busy() || time.Now().After(deadline)) {
+			c.node.HandOver()
+			if !c.node.HandingOver() {
+				return nil
+			}
+			handed = time.Now()
+			c.log.Info("handing over to another leader")
+			if err := c.work(); err != nil {
+				return err
+			}
+		}
+		if !handed.IsZero() && c.handedOver(time.Since(handed)) {
 			return nil
 		}
 		select {
@@ -391,6 +403,22 @@ func (c *Cluster) Run(stop context.Context) error {
 			}
 		}
 	}
+}
+
+// handedOver is true when another node leads, or none will take over: a node of a version before v0.15.0
+// doesn't know how to.
+func (c *Cluster) handedOver(took time.Duration) bool {
+	switch lead := c.node.Leader(); {
+	case c.node.HandingOver():
+		return false
+	case lead == c.cfg.Node:
+		c.log.Warn("nobody took over in time: the others will elect a leader by themselves", "after", took)
+	case lead != "":
+		c.log.Info("handed over", "leader", lead, "after", took)
+	default: // this node gave its vote, and hasn't heard yet how the election went
+		return took > 30*c.timing.tick
+	}
+	return true
 }
 
 func (c *Cluster) reachable(name string, err error) {
@@ -706,6 +734,9 @@ func (c *Cluster) propose(r record) bool {
 	if err == nil {
 		_, err = c.node.Propose(data)
 	}
+	if errors.Is(err, raft.ErrHandingOver) {
+		return false // whoever sent it gives it to the next leader
+	}
 	if err != nil {
 		c.log.Error("not put into the cluster's log", "error", err)
 	}
@@ -788,7 +819,8 @@ func (c *Cluster) noteLeader(now time.Time) {
 	}
 }
 
-// shareLatest gives a new leader what this node saw last: the old one may have died with it.
+// shareLatest gives a new leader what this node saw last, the pings that wait for an answer, and which alerts
+// it sent while it led itself: the old one may have died with them.
 func (c *Cluster) shareLatest(now time.Time) {
 	var seen []observation
 	c.mu.Lock()
@@ -797,9 +829,21 @@ func (c *Cluster) shareLatest(now time.Time) {
 			seen = append(seen, o)
 		}
 	}
+	var pings []ping
+	for _, call := range c.calls {
+		pings = append(pings, call.ping)
+	}
+	var told []sent
+	for _, w := range c.outbox {
+		for key, d := range c.sending {
+			if id, to, ok := strings.Cut(key, " "); ok && id == w.ID && d.sent && !slices.Contains(w.Done, to) {
+				told = append(told, sent{ID: id, To: to})
+			}
+		}
+	}
 	c.mu.Unlock()
-	if len(seen) > 0 {
-		c.handle(incoming{c.cfg.Node, envelope{Seen: seen}})
+	if len(seen)+len(pings)+len(told) > 0 {
+		c.handle(incoming{c.cfg.Node, envelope{Seen: seen, Pings: pings, Sent: told}})
 	}
 }
 

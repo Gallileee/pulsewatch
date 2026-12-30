@@ -212,7 +212,8 @@ watches my other projects, [Market Pulse](https://gallileee.github.io/market-pul
 
 - **Cluster:** three or more Pulsewatches in different places check the same targets and keep one
   history. A target is down only if a majority saw it down, so one node's broken network raises no
-  alarm. When a node dies, the others go on and send an alert about it. See
+  alarm. When a node dies, the others go on and send an alert about it. Nodes can be updated one
+  after another without a gap: the leader hands over before it stops. See
   [docs/cluster.md](docs/cluster.md).
 
 ## Configuration
@@ -654,7 +655,7 @@ go vet ./...
 gofmt -l .             # lists files that need formatting
 ```
 
-CI runs those on Linux (with `-race`) and Windows, and a test that kills, cuts off and wipes nodes of a
+CI runs those on Linux (with `-race`) and Windows, and a test that kills, cuts off, wipes and updates nodes of a
 cluster of real processes (`PULSEWATCH_CHAOS=1 go test ./cmd/pulsewatch -run Chaos -v`). It also builds the Docker image and runs a
 smoke test of the demo inside it, and starts the Compose stack to check that every query of
 the Grafana dashboard returns data from real checks (it uploads a screenshot of the dashboard)

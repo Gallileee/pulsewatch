@@ -23,6 +23,12 @@ type ping struct {
 	Signal heartbeat.Signal `json:"signal"`
 }
 
+// call is a ping whose job waits for the answer.
+type call struct {
+	ping
+	done chan struct{}
+}
+
 // beat is what the leader knows about a heartbeat beside the log.
 type beat struct {
 	judged time.Time // on the running clock
@@ -38,10 +44,10 @@ var ErrNotTaken = errors.New("no majority of the nodes to remember it")
 // Ping takes a job's signal. It returns when the signal is in the log, or an error when ctx ends before.
 func (c *Cluster) Ping(ctx context.Context, target string, s heartbeat.Signal) error {
 	s.ID, s.At = rand.Text(), c.now().Round(0).UTC()
-	done := make(chan struct{})
+	waiting := call{ping{target, s}, make(chan struct{})}
 	c.mu.Lock()
 	cutOff := c.cutOff
-	c.calls[s.ID] = done
+	c.calls[s.ID] = waiting
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -55,16 +61,16 @@ func (c *Cluster) Ping(ctx context.Context, target string, s heartbeat.Signal) e
 	defer again.Stop()
 	for {
 		select {
-		case c.in <- incoming{c.cfg.Node, envelope{Pings: []ping{{target, s}}}}:
+		case c.in <- incoming{c.cfg.Node, envelope{Pings: []ping{waiting.ping}}}:
 		case <-ctx.Done():
 			return ErrNotTaken
 		}
 		select {
-		case <-done:
+		case <-waiting.done:
 			return nil
 		case <-ctx.Done():
 			return ErrNotTaken
-		case <-again.C: // there was no leader, or it died with the ping
+		case <-again.C: // it got lost on its way; a new leader gets it from shareLatest
 		}
 	}
 }
@@ -108,8 +114,8 @@ func (c *Cluster) applyPing(p ping) {
 	c.beatApplied(p.Target, p.Signal.Kind != heartbeat.Excused)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if done := c.calls[p.Signal.ID]; done != nil && p.Signal.ID != "" {
-		close(done)
+	if call, ok := c.calls[p.Signal.ID]; ok {
+		close(call.done)
 		delete(c.calls, p.Signal.ID)
 	}
 }

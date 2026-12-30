@@ -163,3 +163,55 @@ func TestAWipedNodeBelievesAnOldLeader(t *testing.T) {
 		}
 	}
 }
+
+// A node votes in the first election of all and loses its disk before anything is committed. If it took that
+// for the first start, it would vote again in the same term, and the term could have two leaders.
+func TestANodeThatVotedInTheFirstElectionAndLostItsDiskDoesntVoteAgain(t *testing.T) {
+	number := 0
+	start := func(id string) *Node {
+		number++
+		n, err := New(Config{ID: id, Nodes: []string{"a", "b", "c"}, ElectionTicks: 5, HeartbeatTicks: 1, Random: func(int) int { return number }}, HardState{}, Snapshot{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// hello is what node says to other, and what that answers.
+	hello := func(node, other *Node) (answer Message) {
+		for _, m := range node.Ready().Messages {
+			if m.To == other.cfg.ID {
+				other.Step(m)
+			}
+		}
+		for _, m := range other.Ready().Messages {
+			if m.Type == HelloAnswer {
+				answer = m
+			}
+		}
+		return answer
+	}
+	a, c := start("a"), start("c")
+	late := hello(start("b"), a)
+
+	b := start("b")
+	b.Step(late)
+	b.Step(Message{Type: HelloAnswer, From: "c", To: "b", Round: b.greeting})
+	if !b.Joining() {
+		t.Error("an answer to an earlier start of the node counts")
+	}
+	b = start("b")
+	a.hard = HardState{Term: 1, Vote: "a", Joined: true} // it asked b for its vote, and the log is still empty
+	b.Step(hello(b, a))
+	b.Step(Message{Type: HelloAnswer, From: "c", To: "b", Round: b.greeting})
+	if !b.Joining() {
+		t.Error("it joins as if nobody had voted yet")
+	}
+	b = start("b")
+	a.hard = HardState{}
+	b.Step(hello(b, a))
+	b.sayHello()
+	b.Step(hello(b, c))
+	if b.Joining() {
+		t.Error("it doesn't join at the first start")
+	}
+}
