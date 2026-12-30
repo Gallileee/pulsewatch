@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The static page says how often it is really checked** ("Checked about every 5 hours"), measured from its history.
+  It said "every few minutes" whatever the schedule did, and GitHub Actions drops most runs of a frequent one. The
+  README no longer promises 5 minutes for that setup.
+
 ## v0.14.0 — Heartbeats for cron jobs and backups (2026-12-29)
 
 - **Heartbeats:** a target of `type: heartbeat` isn't checked. A cron job or a backup calls

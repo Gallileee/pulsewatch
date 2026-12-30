@@ -1,34 +1,35 @@
 # The live status page at https://gallileee.github.io/pulsewatch/
-# Run by .github/workflows/status.yml every 5 minutes: `pulsewatch -once -site site`.
-# Each run checks every target once, so `interval` only documents how often that is.
+# Run by .github/workflows/status.yml: `pulsewatch -once -site site`. It asks for a run every 5 minutes,
+# but GitHub skips most of them: in December 2026 a run came about every 5 hours. Each run checks every
+# target once, so `interval` only documents how often that is.
 
 title: Gallileee status
 data_file: history.json
 public_url: https://gallileee.github.io/pulsewatch/
 
 incidents:
-  failures_to_open: 2       # two runs in a row (about 10 minutes)
+  failures_to_open: 2       # two runs in a row, so usually hours
   successes_to_resolve: 1
 
 targets:
   - name: Market Pulse
     url: https://gallileee.github.io/market-pulse/
-    interval: 5m
+    interval: 5h
     expect_body: Market Pulse
     degraded_after: 3s
 
   - name: GitHub Pages certificate
     type: tls
     host: gallileee.github.io
-    interval: 5m
+    interval: 5h
     warn_days: 14
 
   - name: GitHub Pages DNS
     type: dns
     host: gallileee.github.io
-    interval: 5m
+    interval: 5h
 
   - name: GitHub
     url: https://github.com/Gallileee
-    interval: 5m
+    interval: 5h
     degraded_after: 3s

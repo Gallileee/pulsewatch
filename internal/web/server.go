@@ -127,6 +127,7 @@ func (s *Server) WriteSite(dir string) error {
 		return err
 	}
 	page.Static, page.Version = true, "" // nobody to ask for the changes
+	page.Pace = pace(s.Store, c.targets)
 	if err := os.MkdirAll(filepath.Join(dir, "static"), 0o755); err != nil {
 		return err
 	}

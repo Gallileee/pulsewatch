@@ -7,7 +7,7 @@ live. One binary, one YAML file, Prometheus metrics included. Several of them in
 can work [as one](docs/cluster.md), so it doesn't go down with the machine it runs on.
 
 **Live status page: https://gallileee.github.io/pulsewatch/**. It watches my other projects,
-runs on GitHub Actions every 5 minutes and costs nothing ([how](#free-hosting-on-github-actions-and-pages)).
+runs on GitHub Actions and costs nothing, but GitHub starts it only every few hours ([how](#free-hosting-on-github-actions-and-pages)).
 
 ![The status page of the demo](docs/status-page.jpg)
 
@@ -534,7 +534,7 @@ saves the history and exits, and `-site DIR` also writes the status page as stat
 two runs in a row that fail open an incident like two checks in a row do. Nothing about the
 history changes between modes, so a `pulsewatch-data.json` from a server works here too.
 
-[.github/workflows/status.yml](.github/workflows/status.yml) runs it every 5 minutes with
+[.github/workflows/status.yml](.github/workflows/status.yml) runs it on a schedule with
 [deploy/status.yaml](deploy/status.yaml):
 
 1. It builds Pulsewatch.
@@ -546,7 +546,10 @@ history changes between modes, so a `pulsewatch-data.json` from a server works h
 On a public repository this costs nothing. The trade-offs:
 - The static page has no live stream: it reloads its content once a minute.
 - There's no `/metrics`.
-- Scheduled runs are often a few minutes late.
+- **Runs are rare.** The workflow asks for one every 5 minutes, but GitHub drops most scheduled runs: in December
+  2026 one came about every 5 hours, and the longest wait was almost 20. An outage between two runs isn't seen, and
+  an incident needs two failed runs. So this suits a public overview; to be told about an outage in
+  minutes, run Pulsewatch on a server. The page says how often it was really checked, from its history.
 - GitHub pauses scheduled workflows after 60 days without activity in the repository.
 - The history artifacts are kept for 3 days, so the history survives an outage of the
   workflow shorter than that.
@@ -713,7 +716,7 @@ show is on every rule, every rule links to the status page). The workflow itself
   gives it a new ID, so its history starts over (and an open incident of the old name is
   closed as removed).
 - Maintenance alerts come from the checks: a time that starts and ends between two checks
-  (with `-once` every 5 minutes, a window shorter than that) may not be announced at all, and
+  (with `-once`, a window shorter than the wait between two runs) may not be announced at all, and
   a start or end is announced up to one check interval late. They go to every alert channel;
   there is no per-window list of recipients.
 - The Grafana dashboard reads Prometheus, so it needs a running instance (Compose or a

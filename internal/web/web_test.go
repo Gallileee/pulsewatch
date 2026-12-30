@@ -286,7 +286,7 @@ func TestWriteSite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`data-mode="static"`, `href="status.json"`, "Checked every few minutes", "Partial outage",
+	for _, want := range []string{`data-mode="static"`, `href="status.json"`, "Checked about every minute", "Partial outage",
 		`<meta http-equiv="Content-Security-Policy"`} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("missing %q", want)
