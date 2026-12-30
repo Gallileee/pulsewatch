@@ -1,10 +1,10 @@
-# The live status page: every 5 minutes, check the targets in deploy/status.yaml once and
-# publish the page to GitHub Pages. The history is carried from run to run as an artifact.
+# The live status page: check the targets in deploy/status.yaml once and publish the page to GitHub
+# Pages. The history is carried from run to run as an artifact.
 name: Status page
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/5 * * * *" # a wish: GitHub drops most of these, a run comes about every 5 hours
   workflow_dispatch:
   push:
     branches: [main]
