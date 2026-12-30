@@ -12,6 +12,9 @@
   simulation.
 - **Updating from v0.14.0:** one node after another, as always. v0.14.0 doesn't know the hand-over: while such nodes
   are left, a leader waits 2 seconds for them and then stops as before. Start a *new* cluster with the same version on every node.
+- **The static page says how often it is really checked** ("Checked about every 5 hours"), measured from its history.
+  It said "every few minutes" whatever the schedule did, and GitHub Actions drops most runs of a frequent one. The
+  README no longer promises 5 minutes for that setup.
 
 ## v0.14.0 — Heartbeats for cron jobs and backups (2026-12-29)
 

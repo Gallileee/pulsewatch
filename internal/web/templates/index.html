@@ -15,7 +15,7 @@
   <header class="top">
     <div class="wrap">
       <h1>{{.Title}}</h1>
-      <p class="live-state" id="live-state" aria-live="polite">{{if .Static}}Checked every few minutes{{else}}Live updates off{{end}}</p>
+      <p class="live-state" id="live-state" aria-live="polite">{{if .Static}}{{.Pace}}{{else}}Live updates off{{end}}</p>
     </div>
   </header>
   <main class="wrap" id="live">

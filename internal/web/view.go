@@ -38,6 +38,8 @@ type Page struct {
 	Generated time.Time      `json:"generated"`
 	// Static: written as files (no server for live updates, the JSON or the metrics).
 	Static bool `json:"-"`
+	// Pace says how often a static page is checked.
+	Pace string `json:"-"`
 	// Version names this state of the cards, for asking later for only those that changed.
 	Version string `json:"-"`
 	// Cards are the targets as HTML.
@@ -243,6 +245,39 @@ func historyOf(st *store.Store, id string, now time.Time) *History {
 	h.Recent = st.Recent(id)
 	h.Spark, h.SparkMax = sparkline(h.Recent, 240, 40)
 	return h
+}
+
+// pace says how often the checks really ran lately. A static page is written by somebody else's schedule,
+// which can be far from what was asked for: GitHub Actions runs "every 5 minutes" about every 5 hours. The
+// median leaves out the odd run after a push and the odd very late one.
+func pace(st *store.Store, targets []config.Target) string {
+	var recent []store.Point
+	for _, t := range targets {
+		if r := st.Recent(t.ID); len(r) > len(recent) {
+			recent = r
+		}
+	}
+	if len(recent) < 4 {
+		return "Checked on a schedule"
+	}
+	gaps := make([]time.Duration, len(recent)-1)
+	for i := range gaps {
+		gaps[i] = recent[i+1].At.Sub(recent[i].At)
+	}
+	slices.Sort(gaps)
+	n, unit := 0, ""
+	switch gap := gaps[len(gaps)/2]; {
+	case gap < 90*time.Minute:
+		n, unit = max(1, int(gap.Round(time.Minute)/time.Minute)), "minute"
+	case gap < 48*time.Hour:
+		n, unit = int(gap.Round(time.Hour)/time.Hour), "hour"
+	default:
+		n, unit = int(gap.Round(24*time.Hour)/(24*time.Hour)), "day"
+	}
+	if n == 1 {
+		return "Checked about every " + unit
+	}
+	return fmt.Sprintf("Checked about every %d %ss", n, unit)
 }
 
 func statusText(s check.Status) string {
