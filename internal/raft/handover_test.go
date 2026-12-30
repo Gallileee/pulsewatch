@@ -191,7 +191,7 @@ func TestInAHandOverTheTermGoesUpByOneAndNothingIsLost(t *testing.T) {
 				t.Fatalf("seed %d: %v", seed, err)
 			}
 		}
-		if old.node.Role() == Leader || old.node.Term() != term+1 {
+		if old.node.Role() == Leader || old.node.HandingOver() || old.node.Term() != term+1 {
 			t.Fatalf("seed %d: after %d steps the old one is a %s in term %d, was in %d", seed, steps, old.node.Role(), old.node.Term(), term)
 		}
 		for range 30 {

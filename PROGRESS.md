@@ -1,5 +1,26 @@
 # Progress log
 
+## 2026-12-30: the leader hands over before it stops
+
+Plan: docs/plans/2026-12-30-leadership-handover.md. For users: docs/cluster.md.
+
+- `raft.Node.HandOver`, `appoint` and the message `take-over`; votes that follow it carry `Handed`. `cluster.Run` calls it
+  once no alert is on its way (`handedOver` says when to leave). `shareLatest` also gives waiting pings to a new leader.
+- Measured with real processes on one machine, from the order to stop until the others follow a new leader: v0.14.0
+  2.2 to 2.9 s, now 0.3 s with the polling of the test (the hand-over itself 5 to 10 ms). v0.14.0 and this version in one cluster:
+  works, and a new leader gives up after 2 s.
+- The simulation's new random numbers found an older hole: a `hello-answer` from before a node lost its disk, or from
+  a node that already knew of an election, let it join and vote twice in term 1. Seeds are only as good as the runs they
+  make: a change of the simulation is worth 30,000 new ones.
+- 19 deliberate mistakes: 18 caught. The one left (leaving as soon as the vote is given) changes only the log line, since the
+  others are a majority by then.
+- In the tests of `internal/cluster`, `stop` hands over now; `die` is for a crash.
+
+Next steps:
+1. A cron expression instead of `period`, to notice a run at the wrong time. The hard part is `heartbeat.Excuse`: its
+   limit is proved for a fixed period, and doesn't hold for uneven gaps such as weekdays only.
+2. A cluster on servers far apart, for days.
+
 ## 2026-12-29: heartbeats
 
 Plan: docs/plans/2026-12-29-heartbeats.md. For users: the README's Heartbeats, docs/cluster.md.
