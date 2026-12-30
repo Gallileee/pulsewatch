@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.15.0 — Cluster updates without a gap (2026-12-30)
 
 - **A cluster can be updated without a gap.** A leader that is stopped (SIGTERM, Ctrl+C) hands over to another node
   before it goes. Until now the others noticed only by its silence, and for 2 to 4 seconds there were no verdicts and
@@ -12,6 +12,7 @@
   simulation.
 - **Updating from v0.14.0:** one node after another, as always. v0.14.0 doesn't know the hand-over: while such nodes
   are left, a leader waits 2 seconds for them and then stops as before. Start a *new* cluster with the same version on every node.
+- Tried with 30,000 simulated clusters and with real processes on one machine, v0.14.0 among them: not yet on servers far apart.
 - **The static page says how often it is really checked** ("Checked about every 5 hours"), measured from its history.
   It said "every few minutes" whatever the schedule did, and GitHub Actions drops most runs of a frequent one. The
   README no longer promises 5 minutes for that setup.
