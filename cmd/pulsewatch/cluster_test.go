@@ -361,7 +361,7 @@ func TestChaosARollingUpdateGoesUnnoticed(t *testing.T) {
 			case <-stop:
 				slowest <- longest
 				return
-			case <-time.After(20 * time.Millisecond):
+			case <-time.After(500 * time.Millisecond): // a node takes ten at once, and then one in 3 seconds
 			}
 		}
 	}()
