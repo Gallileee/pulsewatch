@@ -819,8 +819,8 @@ func (c *Cluster) noteLeader(now time.Time) {
 	}
 }
 
-// shareLatest gives a new leader what this node saw last, and the pings that wait for an answer: the old
-// one may have died with them.
+// shareLatest gives a new leader what this node saw last, the pings that wait for an answer, and which alerts
+// it sent while it led itself: the old one may have died with them.
 func (c *Cluster) shareLatest(now time.Time) {
 	var seen []observation
 	c.mu.Lock()
@@ -833,9 +833,17 @@ func (c *Cluster) shareLatest(now time.Time) {
 	for _, call := range c.calls {
 		pings = append(pings, call.ping)
 	}
+	var told []sent
+	for _, w := range c.outbox {
+		for key, d := range c.sending {
+			if id, to, ok := strings.Cut(key, " "); ok && id == w.ID && d.sent && !slices.Contains(w.Done, to) {
+				told = append(told, sent{ID: id, To: to})
+			}
+		}
+	}
 	c.mu.Unlock()
-	if len(seen)+len(pings) > 0 {
-		c.handle(incoming{c.cfg.Node, envelope{Seen: seen, Pings: pings}})
+	if len(seen)+len(pings)+len(told) > 0 {
+		c.handle(incoming{c.cfg.Node, envelope{Seen: seen, Pings: pings, Sent: told}})
 	}
 }
 

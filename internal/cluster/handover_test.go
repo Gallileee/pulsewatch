@@ -2,11 +2,15 @@ package cluster
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/Gallileee/pulsewatch/internal/check"
+	"github.com/Gallileee/pulsewatch/internal/config"
 	"github.com/Gallileee/pulsewatch/internal/notify"
+	"github.com/Gallileee/pulsewatch/internal/raft"
+	"github.com/Gallileee/pulsewatch/internal/store"
 )
 
 // unhurried has elections that take a second at least, so a hand-over can't be taken for one.
@@ -145,4 +149,24 @@ func TestAJobThatCallsWhileTheLeaderStopsHardlyWaits(t *testing.T) {
 		t.Errorf("of %d calls one took %s", calls, longest)
 	}
 	t.Logf("%d calls, the longest %s", calls, longest)
+}
+
+// The leader before may have dropped the note while it handed over.
+func TestANewLeaderHearsOfTheAlertsThisNodeSent(t *testing.T) {
+	cfg := config.Cluster{Node: "a", Secret: "0123456789abcdef", DataDir: t.TempDir(), Nodes: []config.Node{{Name: "a"}, {Name: "b"}, {Name: "c"}}}
+	c, err := open(cfg, store.New(), "test", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.disk.close()
+	c.outbox = []waiting{{ID: "7-1", Done: []string{"mail"}}, {ID: "8-1"}}
+	for _, key := range []string{"7-1 mail", "7-1 chat", "6-1 chat"} { // known already, not known, and settled
+		c.sending[key] = &delivery{sent: true}
+	}
+	c.sending["8-1 chat"] = &delivery{busy: true}
+	c.node.Step(raft.Message{Type: raft.Append, From: "b", To: "a", Term: 1})
+	c.noteLeader(time.Now())
+	if got := c.peers["b"].take().Sent; len(got) != 1 || got[0] != (sent{ID: "7-1", To: "chat"}) {
+		t.Errorf("the new leader hears of %+v", got)
+	}
 }
