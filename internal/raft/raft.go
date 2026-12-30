@@ -12,10 +12,9 @@
 //
 // A node without saved state may be new, or may have lost its disk and with it entries it had
 // confirmed: with its vote, a node that lacks them could win. So it doesn't vote until a leader has
-// brought it up to date, or until every other node says its log is empty too, and that it knows of no
-// election (the first start). And that
-// has to be the leader a majority still follows without counting this node: one that slept through an
-// election doesn't know what was committed since.
+// brought it up to date, or until every other node says that its log is empty too, and that it knows of
+// no election (the first start). And the leader has to be one that a majority still follows without
+// counting this node: one that slept through an election doesn't know what was committed since.
 //
 // Two nodes are a case of their own: nothing was ever committed without both, so the one that kept its
 // disk has it all, and the other one may vote for it at once.

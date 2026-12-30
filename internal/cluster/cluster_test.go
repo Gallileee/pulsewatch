@@ -209,6 +209,13 @@ func (m *member) stop() {
 	}
 }
 
+// die ends the node without a word to the others.
+func (m *member) die() {
+	m.w.do(func() { m.w.cut[m.cfg.Node] = true })
+	m.stop()
+	m.w.do(func() { delete(m.w.cut, m.cfg.Node) })
+}
+
 func (w *world) startAll() {
 	for _, m := range w.nodes {
 		m.start()
@@ -347,7 +354,7 @@ func TestTheLeaderDiesInAnOutage(t *testing.T) {
 	w.set("web", check.Down)
 	w.eventually("an alert", func() bool { return w.heard("down web") == 1 })
 	dead := w.leader()
-	dead.stop()
+	dead.die()
 	w.eventually("the dead node is noticed", func() bool { return w.heard("down Pulsewatch in "+dead.cfg.Node) == 1 })
 	w.set("web", check.Up)
 	w.eventually("the others see the recovery", func() bool { return w.heard("recovered web") == 1 })
@@ -399,7 +406,7 @@ func TestAnAlertNobodyTakesIsTriedAgainAlsoByTheNextLeader(t *testing.T) {
 	w.do(func() { w.refuse = true; w.status["web"] = check.Down })
 	w.eventually("it waits", func() bool { return w.nodes[0].c.Status().Waiting > 0 })
 	time.Sleep(200 * time.Millisecond)
-	w.leader().stop()
+	w.leader().die()
 	w.leader()
 	w.do(func() { w.refuse = false })
 	w.eventually("the next leader sends it", func() bool { return w.heard("down web") == 1 })

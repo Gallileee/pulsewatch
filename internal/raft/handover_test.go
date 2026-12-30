@@ -185,7 +185,8 @@ func TestInAHandOverTheTermGoesUpByOneAndNothingIsLost(t *testing.T) {
 		term, before := old.node.Term(), len(s.committed)
 		old.node.HandOver()
 		steps := 0
-		for ; old.node.Role() == Leader && steps < 40; steps++ { // on a slow network it may be given up, and work all the same
+		for ; old.node.Role() == Leader && steps < 60; steps++ {
+			old.node.HandOver() // again, if the network was too slow for the first one
 			if err := s.step(); err != nil {
 				t.Fatalf("seed %d: %v", seed, err)
 			}

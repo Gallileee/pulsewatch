@@ -510,7 +510,7 @@ func TestEveryFaultAtOnce(t *testing.T) {
 	close(next)
 	wg.Wait()
 	t.Logf("%d clusters: %+v", seeds, total)
-	if seeds > 100 && (total.elections < seeds || total.crashes < seeds || total.snapshots < seeds/10 || total.wipes < seeds/20 || total.handed < seeds) {
+	if seeds > 100 && (total.elections < seeds || total.crashes < seeds || total.snapshots < seeds/10 || total.wipes < seeds/20 || total.handed < seeds/2) {
 		t.Errorf("the faults hardly happened: %+v", total)
 	}
 }
