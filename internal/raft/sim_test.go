@@ -55,11 +55,12 @@ type sim struct {
 	committedIn                         map[uint64]uint64 // the term of the node that first knew it
 	history                             []string          // the proposals, in the order they were first applied
 	leaders                             map[uint64]string // term -> leader
-	stats                               struct{ elections, crashes, wipes, snapshots, commits int }
+	handed                              map[uint64]bool   // terms that began with a hand-over
+	stats                               struct{ elections, crashes, wipes, snapshots, commits, handed int }
 }
 
 func newSim(seed int64, size int) *sim {
-	s := &sim{r: rand.New(rand.NewSource(seed)), split: map[string]int{}, deaf: map[string]bool{}, committed: map[uint64]string{}, committedIn: map[uint64]uint64{}, leaders: map[uint64]string{}, faults: true}
+	s := &sim{r: rand.New(rand.NewSource(seed)), split: map[string]int{}, deaf: map[string]bool{}, committed: map[uint64]string{}, committedIn: map[uint64]uint64{}, leaders: map[uint64]string{}, handed: map[uint64]bool{}, faults: true}
 	// Every seed has a weather of its own, from a fair day to a disaster.
 	pick := func(of ...int) int { return of[s.r.Intn(len(of))] }
 	s.splits, s.crashes, s.drops, s.late, s.wipes = pick(400, 100, 40), pick(400, 100, 40), pick(20, 8, 3), pick(20, 5), pick(300, 100)
@@ -184,6 +185,9 @@ func (s *sim) crash(n *simNode) {
 }
 
 func (s *sim) post(m Message) {
+	if m.Handed {
+		s.handed[m.Term] = true
+	}
 	data, _ := json.Marshal(m) // a copy, as a network makes one
 	copies := 1
 	if s.faults {
@@ -213,6 +217,9 @@ func (s *sim) check() error {
 		} else if !ok {
 			s.leaders[term] = n.id
 			s.stats.elections++
+			if s.handed[term] {
+				s.stats.handed++
+			}
 			// A new leader has everything that was committed in earlier terms. (It may be new here and old for
 			// the others, when it slept or the votes were on their way for long. Then it can't commit anything.)
 			for index, what := range s.committed {
@@ -286,6 +293,9 @@ func (s *sim) step() error {
 			if _, err := n.node.Propose([]byte(strconv.Itoa(s.proposed))); err == nil {
 				s.proposed++
 			}
+		}
+		if s.faults && s.r.Intn(80) == 0 {
+			n.node.HandOver()
 		}
 		if err := s.work(n); err != nil {
 			return err
@@ -489,6 +499,7 @@ func TestEveryFaultAtOnce(t *testing.T) {
 				total.wipes += s.stats.wipes
 				total.snapshots += s.stats.snapshots
 				total.commits += s.stats.commits
+				total.handed += s.stats.handed
 				mu.Unlock()
 			}
 		}()
@@ -499,7 +510,7 @@ func TestEveryFaultAtOnce(t *testing.T) {
 	close(next)
 	wg.Wait()
 	t.Logf("%d clusters: %+v", seeds, total)
-	if seeds > 100 && (total.elections < seeds || total.crashes < seeds || total.snapshots < seeds/10 || total.wipes < seeds/20) {
+	if seeds > 100 && (total.elections < seeds || total.crashes < seeds || total.snapshots < seeds/10 || total.wipes < seeds/20 || total.handed < seeds) {
 		t.Errorf("the faults hardly happened: %+v", total)
 	}
 }

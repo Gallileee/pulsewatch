@@ -7,11 +7,13 @@
 //
 // Beyond the paper's core it has pre-votes and a leader that steps down when it can't reach a
 // majority (chapters 6 and 9 of Ongaro's thesis): a node with a bad connection can't depose a leader
-// the others can hear, and a leader that is cut off stops calling itself one. The members are fixed.
+// the others can hear, and a leader that is cut off stops calling itself one. A leader that is about to
+// stop can hand over (chapter 3.10), so the others needn't notice its silence first. The members are fixed.
 //
 // A node without saved state may be new, or may have lost its disk and with it entries it had
 // confirmed: with its vote, a node that lacks them could win. So it doesn't vote until a leader has
-// brought it up to date, or until every other node says its log is empty too (the first start). And that
+// brought it up to date, or until every other node says its log is empty too, and that it knows of no
+// election (the first start). And that
 // has to be the leader a majority still follows without counting this node: one that slept through an
 // election doesn't know what was committed since.
 //
@@ -62,6 +64,7 @@ const (
 	Install       Type = "install" // a snapshot
 	Hello         Type = "hello"   // from a node without saved state: is your log empty too?
 	HelloAnswer   Type = "hello-answer"
+	TakeOver      Type = "take-over" // from the leader: start an election, at once
 )
 
 // Message goes from one node to another. It may be lost, late, repeated or out of order.
@@ -79,10 +82,13 @@ type Message struct {
 	Reject  bool    `json:"reject,omitempty"`
 	// Joining: the sender doesn't have what it confirmed before, if it did.
 	Joining bool `json:"joining,omitempty"`
-	// Round counts the leader's broadcasts; an answer has that of the message it answers.
+	// Round counts the leader's broadcasts; an answer has that of the message it answers. In a hello it is
+	// a random number.
 	Round uint64 `json:"round,omitempty"`
 	// Sure, to a joining node: since it asked, a majority without it has followed this leader.
-	Sure     bool      `json:"sure,omitempty"`
+	Sure bool `json:"sure,omitempty"`
+	// Handed, with a vote: the leader asked for this election, so who hears it needn't stay with it.
+	Handed   bool      `json:"handed,omitempty"`
 	Snapshot *Snapshot `json:"snapshot,omitempty"`
 }
 
@@ -135,6 +141,9 @@ type Config struct {
 // ErrNotLeader is Propose's answer on any other node.
 var ErrNotLeader = errors.New("not the leader")
 
+// ErrHandingOver is Propose's answer on a leader that is about to be none.
+var ErrHandingOver = errors.New("handing over to another leader")
+
 type progress struct {
 	match uint64 // the last entry known to be there
 	next  uint64 // the next one to send
@@ -162,7 +171,12 @@ type Node struct {
 	round            uint64
 	proposed         bool // since the last Ready, which sends it all at once
 
-	empty map[string]bool // while joining: who said that its log is empty
+	handing   uint64 // on a leader that hands over: the broadcast it began with, else 0
+	handed    int    // ticks since then
+	successor string // who was told to take over
+
+	empty    map[string]bool // while joining: who said that its log is empty
+	greeting uint64          // while joining: a number for this start, which the answers have to have
 
 	savedHard HardState
 	unsaved   uint64 // the first index changed since the last Ready (0: none)
@@ -187,7 +201,7 @@ func New(cfg Config, hard HardState, snap Snapshot, entries []Entry) (*Node, err
 	n.commit = max(snap.Index, min(cfg.Commit, n.last()))
 	n.resetTimeout()
 	if !hard.Joined {
-		n.empty = map[string]bool{}
+		n.empty, n.greeting = map[string]bool{}, 1+uint64(cfg.Random(1<<30))
 		n.sayHello()
 	}
 	return n, nil
@@ -202,7 +216,7 @@ func (n *Node) sayHello() {
 	}
 	for _, id := range n.cfg.Nodes {
 		if id != n.cfg.ID {
-			n.send(Message{Type: Hello, To: id})
+			n.send(Message{Type: Hello, To: id, Round: n.greeting})
 		}
 	}
 }
@@ -284,6 +298,9 @@ func (n *Node) Propose(data []byte) (uint64, error) {
 	if n.role != Leader {
 		return 0, ErrNotLeader
 	}
+	if n.HandingOver() {
+		return 0, ErrHandingOver
+	}
 	n.append(data)
 	n.proposed = true
 	return n.last(), nil
@@ -302,6 +319,44 @@ func (n *Node) put(e Entry) {
 	}
 }
 
+// HandOver makes another node the leader, if this one is it, and if the others are a majority without it.
+// Until that is done, or given up after ElectionTicks, it takes no proposals, so the others can catch up.
+func (n *Node) HandOver() {
+	if n.role != Leader || n.HandingOver() || len(n.cfg.Nodes)-1 < n.majority() {
+		return
+	}
+	n.broadcast() // to learn who is there now
+	n.handing, n.handed = n.round, 0
+}
+
+// HandingOver is true from HandOver until another node leads, or this one goes on.
+func (n *Node) HandingOver() bool { return n.handing > 0 }
+
+func (n *Node) endHandOver() { n.handing, n.successor = 0, "" }
+
+// appoint tells one node to take over, once a majority without this one is there. It has to have the whole
+// log, or it would lose. It stays the only one, since two would split the votes, and is told again with
+// each of its answers, as a message may get lost.
+func (n *Node) appoint(answered string) {
+	there, ready := 0, ""
+	for _, id := range n.cfg.Nodes {
+		p := n.peers[id]
+		if p == nil || p.asked > 0 || p.round < n.handing {
+			continue
+		}
+		there++
+		if ready == "" && p.match == n.last() {
+			ready = id
+		}
+	}
+	if n.successor == "" && there >= n.majority() && ready != "" {
+		n.successor = ready
+	} else if n.successor == "" || n.successor != answered {
+		return
+	}
+	n.send(Message{Type: TakeOver, To: n.successor})
+}
+
 // Tick is one step of time.
 func (n *Node) Tick() {
 	n.elapsed++
@@ -313,6 +368,9 @@ func (n *Node) Tick() {
 		return
 	}
 	if n.role == Leader {
+		if n.handed++; n.HandingOver() && n.handed >= n.cfg.ElectionTicks {
+			n.endHandOver()
+		}
 		if n.beat++; n.beat >= n.cfg.HeartbeatTicks {
 			n.beat = 0
 			n.broadcast()
@@ -333,12 +391,13 @@ func (n *Node) Tick() {
 		return
 	}
 	if n.elapsed >= n.timeout {
-		n.campaign(PreCandidate)
+		n.campaign(PreCandidate, false)
 	}
 }
 
 // campaign asks for votes. A pre-vote changes nothing yet: it asks whether an election could be won.
-func (n *Node) campaign(role Role) {
+// handed is for one that the leader asked for.
+func (n *Node) campaign(role Role, handed bool) {
 	n.role, n.lead, n.votes = role, "", map[string]bool{n.cfg.ID: true}
 	n.resetTimeout()
 	kind, term := PreVote, n.hard.Term+1
@@ -352,7 +411,7 @@ func (n *Node) campaign(role Role) {
 	lastTerm, _ := n.term(n.last())
 	for _, id := range n.cfg.Nodes {
 		if id != n.cfg.ID {
-			n.send(Message{Type: kind, To: id, Term: term, Index: n.last(), LogTerm: lastTerm})
+			n.send(Message{Type: kind, To: id, Term: term, Index: n.last(), LogTerm: lastTerm, Handed: handed})
 		}
 	}
 }
@@ -369,7 +428,7 @@ func (n *Node) won() bool {
 		return false
 	}
 	if n.role == PreCandidate {
-		n.campaign(Candidate)
+		n.campaign(Candidate, false)
 		return true
 	}
 	n.role, n.lead, n.elapsed, n.beat = Leader, n.cfg.ID, 0, 0
@@ -390,6 +449,7 @@ func (n *Node) follow(term uint64, leader string) {
 		n.hard.Term, n.hard.Vote = term, ""
 	}
 	n.role, n.lead, n.peers, n.votes = Follower, leader, nil, nil
+	n.endHandOver()
 	n.resetTimeout()
 }
 
@@ -452,10 +512,12 @@ func (n *Node) Step(m Message) {
 		n.vote(m)
 		return
 	case Hello:
-		n.send(Message{Type: HelloAnswer, To: m.From, Index: n.last()})
+		n.send(Message{Type: HelloAnswer, To: m.From, Index: n.last(), Round: m.Round})
 		return
 	case HelloAnswer:
-		if n.Joining() && m.Index == 0 && n.last() == 0 {
+		// Not once there was an election, though nothing came of it yet: this node may have voted in it. Nor
+		// if the answer is to a hello from before it lost its disk.
+		if n.Joining() && m.Index == 0 && m.Term == 0 && m.Round == n.greeting && n.last() == 0 {
 			n.empty[m.From] = true
 			if len(n.empty) == len(n.cfg.Nodes)-1 {
 				n.hard.Joined = true // the first start: nobody has anything to lose
@@ -504,6 +566,13 @@ func (n *Node) Step(m Message) {
 	case AppendAnswer:
 		if n.role == Leader {
 			n.answered(m)
+			if n.HandingOver() {
+				n.appoint(m.From)
+			}
+		}
+	case TakeOver:
+		if n.role == Follower && !n.Joining() {
+			n.campaign(Candidate, true)
 		}
 	}
 }
@@ -514,8 +583,8 @@ func (n *Node) vote(m Message) {
 	if m.Type == PreVote {
 		answer = PreVoteAnswer
 	}
-	// Whoever hears a leader keeps it: the one asking has a problem of its own.
-	content := n.role == Leader || (n.lead != "" && n.elapsed < n.cfg.ElectionTicks)
+	// Whoever hears a leader keeps it: the one asking has a problem of its own, unless the leader sent it.
+	content := !m.Handed && (n.role == Leader || (n.lead != "" && n.elapsed < n.cfg.ElectionTicks))
 	if m.Term < n.hard.Term || (content && m.Term > n.hard.Term) || (n.Joining() && !n.pair()) {
 		n.send(Message{Type: answer, To: m.From, Reject: true})
 		return
