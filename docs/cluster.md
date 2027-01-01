@@ -81,7 +81,7 @@ done
 - **While there was no majority,** no node took calls. That time doesn't count against a job, as if a
   single Pulsewatch had been off: after more than 90 seconds without a majority a job has until its next run, and through
   a shorter time the tries above last. So a job should go on trying for two minutes.
-- `period` and `grace` should be the same in every config; while they differ, the page says so.
+- `period`, or `schedule` and `time_zone`, and `grace` should be the same in every config; while they differ, the page says so.
 
 ## Security
 
@@ -105,6 +105,7 @@ The names of the nodes are public, on the status page. Their addresses aren't.
   than misread it.
 - **The first heartbeat:** update every node to a version that knows them first. An older one stops when it finds a
   call in the log.
+- **The first `schedule`:** the same again. A version before v0.16.0 refuses a config with one, and stops when it finds one in the log.
 - **More or fewer nodes:** one at a time. Stop all, change `nodes` in every file, and start them. A new node
   starts empty and catches up; wait until it shows the history before you add another.
 - **A node lost its disk:** start it with an empty `data_dir`. It gets the history from the leader and doesn't

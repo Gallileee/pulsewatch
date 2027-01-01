@@ -44,10 +44,36 @@ type story struct {
 	dies          int    // the job's last run is before
 	ends          func(n int) int
 	end           int
+
+	// With a schedule instead of a period: the times it has, by ours, and the day on which the story begins.
+	schedule *config.Schedule
+	times    []int
+	begins   time.Time
+}
+
+// by is when a run has to be heard after one at x, if there is a schedule.
+func (st story) by(x int) int {
+	i, _ := slices.BinarySearch(st.times, x+60+1)
+	if i == len(st.times) {
+		return 1 << 40
+	}
+	return st.times[i] + st.grace
+}
+
+// longest is the most time between two calls.
+func (st story) longest() int {
+	if st.schedule == nil {
+		return st.period + st.grace
+	}
+	longest := 0
+	for i := 1; i < len(st.times); i++ {
+		longest = max(longest, st.times[i]-st.times[i-1])
+	}
+	return longest + st.grace + 60
 }
 
 func (st story) String() string {
-	return fmt.Sprintf("takes %ds, period %ds, grace %ds, crash %v, dies %d, off %v, planned %v", st.takes, st.period, st.grace, st.crash, st.dies, st.off[:min(len(st.off), 8)], st.planned[:min(len(st.planned), 8)])
+	return fmt.Sprintf("schedule %v from %s, takes %ds, period %ds, grace %ds, crash %v, dies %d, off %v, planned %v", st.schedule, st.begins.Format(time.RFC3339), st.takes, st.period, st.grace, st.crash, st.dies, st.off[:min(len(st.off), 8)], st.planned[:min(len(st.planned), 8)])
 }
 
 // tries is when curl --retry 7 calls again.
@@ -58,7 +84,13 @@ func (st story) run() error {
 	target.MaxRun = config.Duration(time.Duration(st.takes) * time.Second)
 	interval := min(max(st.period/10, 5), 60)
 	target.Interval = config.Duration(time.Duration(interval) * time.Second)
-	date := func(s int) time.Time { return day.Add(time.Duration(s) * time.Second) }
+	if st.begins.IsZero() {
+		st.begins = day
+	}
+	if st.schedule != nil {
+		target.Period, target.Cron = 0, st.schedule
+	}
+	date := func(s int) time.Time { return st.begins.Add(time.Duration(s) * time.Second) }
 
 	type memory struct {
 		s       State
@@ -101,6 +133,7 @@ func (st story) run() error {
 		return len(lost)
 	}
 	heard, silence, listened := -1, 0, 0
+	longest := st.longest()
 	judge := func(now int, began bool) error {
 		if sig, ok := Excuse(target, m.s, st.windows, m.checked, date(now), began); ok {
 			m.s = m.s.Apply(sig)
@@ -111,7 +144,12 @@ func (st story) run() error {
 		if now < st.dies && down && outages(now) < 2 {
 			return fmt.Errorf("a good job is down at %d: %s, %+v", now, r.Message, m.s)
 		}
-		limit := 2*(st.period+st.grace) + 120
+		limit := 2*longest + 120
+		if st.schedule != nil && heard >= 0 && !down && in(st.planned, now) < 0 {
+			if latest := st.by(st.by(heard) + 120 + now - heard - listened); now > latest+interval {
+				return fmt.Errorf("the limit was %d, and it is up at %d: %+v", latest, now, m.s)
+			}
+		}
 		if heard >= 0 && listened > limit+interval && !down && in(st.planned, now) < 0 {
 			return fmt.Errorf("silent for %d s, listened to for %d of them, and it is up at %d: %+v", silence, listened, now, m.s)
 		}

@@ -23,14 +23,16 @@ alerts:
 targets:
   - {name: Web, url: "https://example.com/?token=S3CRET"}
   - {name: Database, type: tcp, host: "db.internal:5432", interval: 30s}
+  - {name: Backup, type: heartbeat, schedule: "30 2 * * 1-5", time_zone: Europe/Prague, secret: 0123456789abcdef-S3CRET}
 `)
 	var out bytes.Buffer
 	if err := describeConfig(&out, path); err != nil {
 		t.Fatal(err)
 	}
-	want := path + " is valid: 2 targets, 1 alert, 0 maintenance windows\n" +
-		"  Web       http  every 1m\n" +
-		"  Database  tcp   every 30s\n"
+	want := path + " is valid: 3 targets, 1 alert, 0 maintenance windows\n" +
+		"  Web       http       every 1m\n" +
+		"  Database  tcp        every 30s\n" +
+		"  Backup    heartbeat  expected at 30 2 * * 1-5 (cron, Europe/Prague), up to 1h late, at /ping/backup\n"
 	if out.String() != want {
 		t.Errorf("got:\n%swant:\n%s", out.String(), want)
 	}

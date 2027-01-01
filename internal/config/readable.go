@@ -118,6 +118,9 @@ var unknownField = regexp.MustCompile(`^(line \d+): field (.+) not found in type
 func readable(err error) error {
 	var typeErr *yaml.TypeError
 	if !errors.As(err, &typeErr) {
+		if strings.Contains(err.Error(), "did not find expected alphabetic or numeric character") {
+			return fmt.Errorf("reading the config: %w (a value that begins with * needs quotes, like schedule: \"*/5 * * * *\")", err)
+		}
 		return fmt.Errorf("reading the config: %w", err)
 	}
 	var errs []error

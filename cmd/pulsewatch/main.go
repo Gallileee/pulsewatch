@@ -255,8 +255,7 @@ func describeConfig(w io.Writer, path string) error {
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, t := range cfg.Targets {
 		if t.Type == config.TypeHeartbeat {
-			fmt.Fprintf(table, "  %s\t%s\texpected every %s, up to %s late, at /ping/%s\n", t.Name, t.Type,
-				web.Length(time.Duration(t.Period)), web.Length(time.Duration(t.Grace)), t.ID)
+			fmt.Fprintf(table, "  %s\t%s\t%s, at /ping/%s\n", t.Name, t.Type, strings.Replace(web.Expected(t), "E", "e", 1), t.ID)
 			continue
 		}
 		fmt.Fprintf(table, "  %s\t%s\tevery %s\n", t.Name, t.Type, notify.Duration(time.Duration(t.Interval)))

@@ -121,6 +121,18 @@ func (s *Store) HasHeartbeats() bool {
 	return len(s.heartbeats) > 0
 }
 
+// HasSchedules is whether any job was judged by a schedule since its last call.
+func (s *Store) HasSchedules() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, h := range s.heartbeats {
+		if h.Excuses.Scheduled() {
+			return true
+		}
+	}
+	return false
+}
+
 // Heartbeat is what is known of a job; the zero State if it never called.
 func (s *Store) Heartbeat(id string) heartbeat.State {
 	s.mu.RLock()

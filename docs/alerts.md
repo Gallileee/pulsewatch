@@ -38,7 +38,8 @@ window. Users of that service most likely can't reach it.
 For a `heartbeat` nothing was checked: the job didn't call, or said that it failed. The message says
 which. Look at the job (`journalctl -u backup`, cron's mail), then at its last call: `curl -v` to
 `/ping/<id>` from the job's machine, where `404` is a wrong secret or name, and
-`docker compose logs pulsewatch | grep msg=ping` has what the job sent along. An alert goes away with the next good call.
+`docker compose logs pulsewatch | grep msg=ping` has what the job sent along. With a `schedule`, compare it and its `time_zone`
+with the crontab and the zone of that machine (`timedatectl`). An alert goes away with the next good call.
 
 **Fix:** bring the service back, or roll back the change. If the downtime is planned, add a
 `maintenance` window covering the target and reload (`docker compose kill -s HUP pulsewatch`):
