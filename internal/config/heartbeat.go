@@ -22,6 +22,11 @@ const (
 // heartbeatDefaults also says how often a heartbeat is judged: often enough to notice silence soon.
 func (t *Target) heartbeatDefaults() {
 	period := time.Duration(t.Period)
+	if t.Schedule != "" {
+		if t.Cron, t.noSchedule = ParseSchedule(t.Schedule, t.TimeZone); t.Cron != nil {
+			period = t.Cron.shortest()
+		}
+	}
 	t.Interval = Duration(min(max(period/10, MinInterval), time.Minute))
 	if t.Grace == 0 {
 		t.Grace = Duration(min(max(period/10, time.Minute), time.Hour))
@@ -33,8 +38,15 @@ func (t *Target) heartbeatProblems() []string {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	switch period := time.Duration(t.Period); {
+	case t.Schedule != "" && period != 0:
+		add("period or schedule, not both")
+	case t.noSchedule != nil:
+		add("%v", t.noSchedule)
+	case t.Schedule != "":
+	case t.TimeZone != "":
+		add("time_zone is for a schedule; a period is a plain length of time")
 	case period == 0:
-		add("period is missing: how often the job runs, like 24h")
+		add("period is missing: how often the job runs, like 24h; or a schedule, like \"30 2 * * 1-5\"")
 	case period < MinPeriod || period > MaxPeriod:
 		add("period must be between %s and 366 days", MinPeriod)
 	}

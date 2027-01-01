@@ -306,6 +306,11 @@ type Target struct {
 
 	// Period is how often the job runs.
 	Period Duration `yaml:"period"`
+	// Schedule is when it runs, as in a crontab, in TimeZone. Instead of Period.
+	Schedule string `yaml:"schedule"`
+	TimeZone string `yaml:"time_zone"`
+	// Cron is Schedule and TimeZone, read; nil with a Period.
+	Cron *Schedule `yaml:"-"`
 	// Grace is how much later than that its ping may come.
 	Grace Duration `yaml:"grace"`
 	// MaxRun: a run that began (a ping to /start) must end within it. 0: no limit of its own.
@@ -318,6 +323,8 @@ type Target struct {
 	SecretSum [sha256.Size]byte `yaml:"-"`
 	// These were written as 0.
 	zeroGrace, zeroMaxRun bool
+	// noSchedule is what is wrong with Schedule or TimeZone.
+	noSchedule error
 }
 
 var envVar = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -347,6 +354,9 @@ func Parse(data []byte) (*Config, error) {
 	for i := range cfg.Targets { // a grace of 0 isn't one that was left out
 		t := &cfg.Targets[i]
 		t.zeroGrace = t.Grace == 0 && i < len(items["targets"]) && hasKey(items["targets"][i], "grace")
+		if t.Schedule == "" && i < len(items["targets"]) && hasKey(items["targets"][i], "schedule") {
+			t.Schedule = " " // empty isn't left out either
+		}
 		t.zeroMaxRun = t.MaxRun == 0 && i < len(items["targets"]) && hasKey(items["targets"][i], "max_run")
 	}
 	cfg.defaults()
@@ -394,7 +404,7 @@ func (c *Config) expand() error {
 	}
 	for i := range c.Targets {
 		t := &c.Targets[i]
-		for _, s := range []*string{&t.Name, &t.URL, &t.Host, &t.ExpectBody, &t.Secret, &t.SecretFile} {
+		for _, s := range []*string{&t.Name, &t.URL, &t.Host, &t.ExpectBody, &t.Secret, &t.SecretFile, &t.Schedule, &t.TimeZone} {
 			replace(s)
 		}
 		for path, value := range t.ExpectJSON {
@@ -594,14 +604,14 @@ func (c *Config) validate(items map[string][]*yaml.Node) error {
 			}
 			for _, key := range []string{"interval", "timeout", "host", "warn_days", "expect_addresses"} {
 				if i < len(items["targets"]) && hasKey(items["targets"][i], key) {
-					add("%s: %s is for targets that Pulsewatch checks; a heartbeat has period, grace and max_run", where, key)
+					add("%s: %s is for targets that Pulsewatch checks; a heartbeat has period or schedule, grace and max_run", where, key)
 				}
 			}
 		default:
 			add("%s: type %q isn't http, tls, dns, tcp or heartbeat", where, t.Type)
 		}
-		if t.Type != TypeHeartbeat && (t.Period != 0 || t.Grace != 0 || t.MaxRun != 0 || t.Secret != "" || t.SecretFile != "") {
-			add("%s: period, grace, max_run, secret and secret_file are for heartbeat targets", where)
+		if t.Type != TypeHeartbeat && (t.Period != 0 || t.Schedule != "" || t.TimeZone != "" || t.Grace != 0 || t.MaxRun != 0 || t.Secret != "" || t.SecretFile != "") {
+			add("%s: period, schedule, time_zone, grace, max_run, secret and secret_file are for heartbeat targets", where)
 		}
 		if t.Type != TypeHTTP && (t.URL != "" || len(t.ExpectStatus) > 0 || t.ExpectBody != "" || len(t.ExpectJSON) > 0) {
 			add("%s: url, expect_status, expect_body and expect_json are for http targets", where)

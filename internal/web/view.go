@@ -75,8 +75,11 @@ type TargetView struct {
 
 // HeartbeatView is what is known of a job. The times of pings that didn't come are zero.
 type HeartbeatView struct {
-	PeriodS float64 `json:"period_s"`
-	GraceS  float64 `json:"grace_s"`
+	// PeriodS, or Schedule (five cron fields) in TimeZone.
+	PeriodS  float64 `json:"period_s,omitempty"`
+	Schedule string  `json:"schedule,omitempty"`
+	TimeZone string  `json:"time_zone,omitempty"`
+	GraceS   float64 `json:"grace_s"`
 	// LastPing is when a run ended last, RunS how long it took (0 if its start wasn't told).
 	LastPing time.Time `json:"last_ping,omitzero"`
 	RunS     float64   `json:"run_s,omitempty"`
@@ -92,13 +95,25 @@ type HeartbeatView struct {
 func heartbeatView(t config.Target, s heartbeat.State) HeartbeatView {
 	v := HeartbeatView{
 		PeriodS: time.Duration(t.Period).Seconds(), GraceS: time.Duration(t.Grace).Seconds(),
-		LastPing: s.Last.UTC(), RunS: round(s.Run.Seconds(), 3), Running: s.Started.UTC(), Deadline: s.Deadline(heartbeat.Allowed(t)).UTC(),
-		Expect: "Expected every " + Length(time.Duration(t.Period)) + ", up to " + Length(time.Duration(t.Grace)) + " late",
+		LastPing: s.Last.UTC(), RunS: round(s.Run.Seconds(), 3), Running: s.Started.UTC(), Deadline: s.Deadline(t).UTC(),
+		Expect: Expected(t),
+	}
+	if t.Cron != nil {
+		v.Schedule, v.TimeZone = t.Cron.Text(), t.Cron.Zone()
 	}
 	if s.Run > 0 {
 		v.RunText = Length(s.Run)
 	}
 	return v
+}
+
+// Expected says when a job should call.
+func Expected(t config.Target) string {
+	late := ", up to " + Length(time.Duration(t.Grace)) + " late"
+	if t.Cron != nil {
+		return fmt.Sprintf("Expected at %s (cron, %s)%s", t.Cron.Text(), t.Cron.Zone(), late)
+	}
+	return "Expected every " + Length(time.Duration(t.Period)) + late
 }
 
 // Length writes how long something takes, exactly to the second: "1d", "1h 30m", "less than a second".

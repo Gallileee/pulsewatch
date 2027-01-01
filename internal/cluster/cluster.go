@@ -37,7 +37,7 @@ import (
 
 // recordVersion is that of what is in the log. A node that finds a higher one stops: it would do
 // something else with it than the newer nodes.
-const recordVersion = 3
+const recordVersion = 4
 
 // record is an entry of the log: one of its parts is set.
 type record struct {
@@ -527,7 +527,7 @@ func (c *Cluster) intervals() map[string]time.Duration {
 	for id, t := range c.targets {
 		intervals[id] = time.Duration(t.Interval)
 		if t.Type == config.TypeHeartbeat { // no node checks it; what has to be the same is this
-			intervals[id] = heartbeat.Allowed(t)
+			intervals[id] = heartbeat.Same(t)
 		}
 	}
 	return intervals
@@ -686,6 +686,9 @@ func (c *Cluster) state() ([]byte, error) {
 	if c.store.HasHeartbeats() {
 		s.V = 3 // an older node would lose them
 	}
+	if c.store.HasSchedules() {
+		s.V = 4
+	}
 	var out bytes.Buffer
 	z, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
 	if err := errors.Join(json.NewEncoder(z).Encode(s), z.Close()); err != nil {
@@ -729,6 +732,9 @@ func (c *Cluster) propose(r record) bool {
 	}
 	if r.Ping != nil || (r.Verdict != nil && r.Verdict.Result.Heartbeat) {
 		r.V = 3
+	}
+	if r.Ping != nil && r.Ping.Signal.Excuses.Scheduled() {
+		r.V = 4
 	}
 	data, err := json.Marshal(r)
 	if err == nil {

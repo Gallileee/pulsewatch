@@ -285,7 +285,7 @@ func (m *Monitor) Accept(v Verdict) {
 		m.Metrics.SetMaintenance(id, v.Planned)
 		if r.Heartbeat {
 			state := m.Store.Heartbeat(id)
-			m.Metrics.SetHeartbeat(id, metrics.Heartbeat{LastPing: state.Last, Deadline: state.Deadline(state.Allowed), Run: state.Run})
+			m.Metrics.SetHeartbeat(id, metrics.Heartbeat{LastPing: state.Last, Deadline: state.Judged(), Run: state.Run})
 		}
 		defer m.Broker.Publish(Event{TargetID: id, Status: r.Status, At: r.At})
 	}
