@@ -96,7 +96,7 @@ func TestNodesDieWhileAHistoryIsTakenOver(t *testing.T) {
 		w.eventually("some more, by the next leader", func() bool { return have(from) >= 8 })
 		lead.start()
 	}
-	from.stop()
+	from.die() // stop would hand over first, and the rest could still arrive meanwhile
 	if n := from.checks("web"); n >= oldChecks {
 		t.Fatal("it was over already: this test is about the middle of it")
 	}
