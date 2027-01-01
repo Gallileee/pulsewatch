@@ -268,7 +268,7 @@ targets:
     degraded_after: 500ms        # optional, for http and tcp
   - name: Nightly backup
     type: heartbeat              # it calls /ping/nightly-backup by itself
-    period: 24h                  # how often it runs
+    period: 24h                  # how often it runs; or a schedule, see Heartbeats
     grace: 1h                    # how late it may be (default: a tenth of the period, 1m to 1h)
     max_run: 2h                  # optional: how long a run may take, if the job also calls /start
     secret: ${BACKUP_SECRET}     # or secret_file: /run/secrets/backup
@@ -318,6 +318,28 @@ targets:
     grace: 1h
     secret: ${BACKUP_SECRET}     # openssl rand -hex 24
 ```
+
+**On a cron schedule:** with a `period`, a job that runs on weekdays needs one that lasts over the weekend, and a run
+missed on Tuesday is noticed on Friday. With a `schedule` it is noticed on Tuesday, and the weekend is no outage:
+
+```yaml
+  - name: Weekday backup
+    type: heartbeat
+    schedule: "30 2 * * 1-5"     # the line in the crontab, in quotes
+    time_zone: Europe/Prague     # the one of the job's cron; required
+    grace: 1h                    # how long after 02:30 the run may end
+    secret: ${BACKUP_SECRET}
+```
+
+- **`grace` is counted from the schedule's time to the end of the run,** so it has to cover how long the run takes. By default it is a
+  tenth of the shortest time between two of the schedule's times of day, 1 minute to 1 hour.
+- **The five fields** are minute, hour, day of month, month and day of week, with `*`, lists (`1,15`), ranges (`1-5`), steps (`*/10`,
+  `8-18/2`) and names (`mon`, `jan`). Sunday is 0 or 7. If both days are set, one of them is enough, as in cron; if one begins with
+  `*`, as in `*/2`, both must match. `@daily`, seconds, `L`, `#` and `?` are errors, and so is a schedule that never comes
+  (30 February) or can leave more than 400 days between two runs (29 February).
+- **When the clocks change,** crons differ, and Pulsewatch expects the least of them: a run at 02:30 isn't expected
+  in the night without 02:30, and once, at the first 02:30, in the night with two. If the hour is `*`, the job is expected in each hour that passes.
+- **A call at another time** doesn't stand in for the next run. One that comes up to a minute early does, since clocks differ.
 
 `pulsewatch -check-config` shows the path to call, which is made from the name. GET and POST both work:
 
@@ -388,17 +410,17 @@ How it is judged:
 - **A `start` doesn't count as a sign of life:** a job that hangs every night is down although it starts every
   night.
 - **While Pulsewatch was off** (or its machine asleep) for more than 90 seconds, a call may have been lost. If one could have been due in that
-  time, the job gets until its next run: `period` and `grace` from when Pulsewatch is back. So a restart raises no
+  time, the job gets until its next run: `period` and `grace` from when Pulsewatch is back, or the schedule's next time and `grace`. So a restart raises no
   false alarm, but a job that died in that very time is noticed one run later. What was down before stays down.
 - **There is an end to that,** also when Pulsewatch restarts every night, or a window repeats: a silent job is down at the
   latest when Pulsewatch has listened to it, outside maintenance, for twice `period` and `grace` and 2 minutes since its last
-  call. A job that runs is only blamed if two of its runs in a row fall into gaps, each into another one.
+  call (with a schedule, its longest time between two runs is the period). A job that runs is only blamed if two of its runs in a row fall into gaps, each into another one.
 - **Planned maintenance** works in the same way: a run that was left out because of it, or failed in it, is
   forgiven, and the next one counts, also when the window ends early. Two failures in a row count, if both were in maintenance too.
-- **Shorten the `period`,** and the job has the new time from the reload on. A new name is a new target,
+- **Shorten the `period`, or change the `schedule`,** and the job has the new time from the reload on. A new name is a new target,
   with a new path.
 - **Uptime** is the share of time that the job was fine, not of its runs. A period is a plain length of
-  time: for a job that runs on weekdays only, it has to last over the weekend (`72h`).
+  time; for a job that runs on weekdays only, use a schedule.
 
 An answer of `200 ok` means that the call is on the disk, if there is a `data_file` (in a cluster, on a majority of the nodes); `503` means
 try again, and curl does. `404` is for a wrong secret and an unknown target alike. A target takes 10 calls at once and
@@ -703,8 +725,8 @@ show is on every rule, every rule links to the status page). The workflow itself
 - Response times are of good checks only: a timeout would say more about `timeout` than about the
   target. Percentiles are within 5 %. After an update from v0.10.0 or older the chart begins with
   the first checks, since older history files have only sums.
-- A heartbeat has a period, not a cron schedule: a job that should run at 2:00 and runs at 14:00 is only noticed
-  as late. Two runs of one job at the same time are taken for one.
+- A heartbeat with a schedule is down when a run is missing, not when there is one too many, or one at a time that isn't in the schedule.
+  A cron that runs a job only at the second of two 02:30s needs a `grace` of more than an hour. Two runs of one job at the same time are taken for one.
 - `expect_json` can't reach a key with a dot in it, or look for a value in every item of an array.
 - No authentication for private pages (see [PROGRESS.md](PROGRESS.md)).
 - Email alerts are plain text, one email per incident change, sent with `AUTH PLAIN` only

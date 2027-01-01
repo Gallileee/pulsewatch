@@ -104,6 +104,7 @@ func TestScheduleProblems(t *testing.T) {
 		"0 1-5/9 * * *":                         `hour "1-5/9": the step`,
 		"*/x * * * *":                           `minute "*/x": the step`,
 		"*/2/2 * * * *":                         `minute "*/2/2": the step`,
+		"0 0 * * */8":                           `day of week "*/8": the step must be a number from 1 to 7`,
 		"5/15 * * * *":                          `minute "5/15": a step needs a range`,
 		"? * * * *":                             `minute "?" isn't`,
 		"0 0 L * *":                             `day of month "L" isn't`,

@@ -1,5 +1,20 @@
 # Progress log
 
+## 2027-01-01: heartbeats on a cron schedule
+
+Plan, with the proof: docs/plans/2027-01-01-heartbeat-schedules.md. For users: the README's Heartbeats.
+
+- `internal/config/schedule.go`: a parser and `Schedule.Next`. Between two changes of the clocks it reckons with a fixed offset.
+- `heartbeat.rule.by(x)` is when the next run must have ended; `Excuse` and `State.limit` need only three properties of it, which
+  a period has too. For a period every formula is the one from before.
+- `schedule_sim_test.go` simulates schedules around the changes of the clocks, with times reckoned by going through all minutes:
+  `HEARTBEAT_SEEDS=10000 go test ./internal/heartbeat -run AnySchedule`.
+- `State.Rule` and `Before` are in the log of a cluster as version 4, only for schedules.
+
+Next steps:
+1. A cluster on servers far apart, for days.
+2. A real cron on a schedule, over a change of the clocks.
+
 ## 2026-12-30: the leader hands over before it stops
 
 Plan: docs/plans/2026-12-30-leadership-handover.md. For users: docs/cluster.md.

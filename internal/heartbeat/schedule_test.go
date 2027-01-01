@@ -2,6 +2,8 @@ package heartbeat
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +129,65 @@ func TestAlternatingSchedulesGiveNewTimeOnce(t *testing.T) {
 		}
 	}
 	t.Errorf("never down: %+v", s)
+}
+
+func TestTwoSchedulesInTurnsGiveNewTimeOnce(t *testing.T) {
+	var configs []config.Target
+	for _, text := range []string{"30 2 * * *", "0 2 * * *"} {
+		configs = append(configs, on(t, text, time.Hour))
+	}
+	s, checked := after(Signal{Kind: Success, At: at(12, 0)}), at(12, 0)
+	for now := checked; Judge(configs[now.Hour()%2], s, now).Status != check.Down; now = now.Add(time.Minute) {
+		if now.After(at(4*24, 0)) {
+			t.Fatalf("never down: %+v", s)
+		}
+		if sig, ok := Excuse(configs[now.Hour()%2], s, nil, checked, now, false); ok {
+			s = s.Apply(sig)
+		}
+		checked = now
+	}
+}
+
+// However often the config changes in one silence, the state stays small, and the new time ends.
+func TestManySchedulesInOneSilence(t *testing.T) {
+	s, now := after(Signal{Kind: Success, At: at(0, 0)}), at(0, 1)
+	for i := range 3 * maxRules {
+		cron, err := config.ParseSchedule(fmt.Sprintf("%d 2 * * *", i), "UTC")
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := on(t, "0 0 * * *", time.Hour)
+		target.Cron = cron
+		before := s.NotBefore
+		if sig, ok := Excuse(target, s, nil, now, now.Add(time.Minute), false); ok {
+			s = s.Apply(sig)
+		}
+		if i > maxRules+1 && !s.NotBefore.Equal(before) {
+			t.Fatalf("schedule %d still gives new time", i+1)
+		}
+		now = now.Add(time.Minute)
+	}
+	if n := strings.Count(s.Before, "\n") + 1; n > maxRules+1 {
+		t.Errorf("%d schedules kept", n)
+	}
+}
+
+// Only what has to be known gets into a cluster's log.
+func TestNothingToExcuse(t *testing.T) {
+	target := on(t, "30 2 * * 1-5", time.Hour)
+	friday := when(t, "2027-01-08T02:40:00+01:00")
+	s := after(Signal{Kind: Success, At: friday})
+	sig, ok := Excuse(target, s, nil, time.Time{}, friday, false)
+	if s = s.Apply(sig); !ok || s.Excuses != (Excuses{Rule: "30 2 * * 1-5 Europe/Prague 1h0m0s"}) {
+		t.Errorf("the first check noted %+v", s.Excuses)
+	}
+	if sig, ok := Excuse(target, s, nil, friday.Add(10*time.Hour), friday.Add(50*time.Hour), true); ok {
+		t.Errorf("off on a weekend, when nothing runs: %+v", sig.Excuses)
+	}
+	s = s.Apply(Signal{Kind: Success, At: friday.Add(72 * time.Hour)})
+	if sig, ok := Excuse(target, s, nil, friday.Add(72*time.Hour), friday.Add(72*time.Hour), false); ok {
+		t.Errorf("after another ping: %+v", sig.Excuses)
+	}
 }
 
 // What is saved and sent about a job with a period is what v0.15.0 wrote, so it can read it. The text was

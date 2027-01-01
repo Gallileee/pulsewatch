@@ -82,7 +82,9 @@ targets:
   # where the file has the line "Authorization: Bearer <the secret>".
   # - name: Nightly backup
   #   type: heartbeat
-  #   period: 24h                 # how often it runs
+  #   period: 24h                 # how often it runs; or as in the crontab, for instance on weekdays:
+  #   # schedule: "30 2 * * 1-5"
+  #   # time_zone: Europe/Prague  # the one of the job's cron
   #   grace: 1h                   # how late it may be
   #   max_run: 2h                 # optional: a run that began (/start) must end within it
   #   secret: ${BACKUP_SECRET}    # openssl rand -hex 24; or secret_file: /run/secrets/backup

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Heartbeats on a cron schedule:** `schedule: "30 2 * * 1-5"` with a `time_zone`, instead of `period`. A run that is missing on a
+  Tuesday is noticed on Tuesday, a weekend is no outage, and a run at 14:00 doesn't stand in for the one at 02:30. `grace` then is
+  how long after its time a run may end. The nights when the clocks change raise no false alarm. Mistakes in an expression, such as six
+  fields, `*/90` or 30 February, are errors that say what is wrong. `/api/status` has `schedule` and `time_zone` instead of `period_s`
+  for such a job. See the README's [Heartbeats](README.md#heartbeats).
+- Heartbeats with a `period` work as before, and what is saved about them is the same.
+- **In a cluster,** update all nodes before you add the first `schedule`: v0.15.0 doesn't know it, and stops when it
+  finds one in the log. To go back to v0.15.0, take the schedules out of the config; a cluster that had one needs new data directories then.
+- Tried with simulated jobs, across both changes of the clocks, and with real processes on one machine: not yet with a real cron over weeks.
+
 ## v0.15.0 — Cluster updates without a gap (2026-12-30)
 
 - **A cluster can be updated without a gap.** A leader that is stopped (SIGTERM, Ctrl+C) hands over to another node
