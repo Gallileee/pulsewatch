@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.16.0 — Heartbeats on a cron schedule (2027-01-01)
 
 - **Heartbeats on a cron schedule:** `schedule: "30 2 * * 1-5"` with a `time_zone`, instead of `period`. A run that is missing on a
   Tuesday is noticed on Tuesday, a weekend is no outage, and a run at 14:00 doesn't stand in for the one at 02:30. `grace` then is
