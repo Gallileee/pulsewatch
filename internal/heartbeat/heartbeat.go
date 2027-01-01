@@ -353,7 +353,7 @@ func Excuse(t config.Target, s State, windows []config.Maintenance, checked, now
 		}
 		e.Least = min(least, r.allowed)
 		stricter = r.allowed < least
-	} else if judged && e.Rule != s.Rule {
+	} else if e.Rule != s.Rule {
 		before := strings.Split(s.Before, "\n")
 		// The same schedule with a longer grace is no news for the job.
 		longer := was.cron != nil && was.cron.String() == r.cron.String() && was.grace <= r.grace
