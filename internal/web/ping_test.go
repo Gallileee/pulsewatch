@@ -286,6 +286,32 @@ func TestAHeartbeatOnThePage(t *testing.T) {
 	}
 }
 
+func TestAScheduleOnThePage(t *testing.T) {
+	p := newPinged()
+	p.Targets = p.Targets[:1]
+	cron, err := config.ParseSchedule("30 2 * * 1-5", "Europe/Prague")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Targets[0].Period, p.Targets[0].Cron = 0, cron
+	p.Store.Signal("backup", heartbeat.Signal{Kind: heartbeat.Success, At: now}) // a Saturday
+	p.Store.Record(check.Result{TargetID: "backup", At: now, Status: check.Up, Message: "the last run went well", Heartbeat: true})
+	h := p.Handler()
+	if page := get(t, h, "/").Body.String(); !strings.Contains(page, "Expected at 30 2 * * 1-5 (cron, Europe/Prague), up to 1h late") {
+		t.Error("the page doesn't say when the job should call")
+	}
+	var status struct {
+		Targets []struct{ Heartbeat map[string]any }
+	}
+	if err := json.Unmarshal(get(t, h, "/api/status").Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"schedule": "30 2 * * 1-5", "time_zone": "Europe/Prague", "grace_s": 3600.0, "last_ping": "2026-11-21T12:00:00Z", "deadline": "2026-11-23T02:30:00Z"}
+	if got := status.Targets[0].Heartbeat; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the JSON has %v, want %v", got, want)
+	}
+}
+
 func TestLength(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		24 * time.Hour: "1d", 90 * time.Minute: "1h 30m", 90 * time.Second: "1m 30s", 5 * time.Millisecond: "less than a second", 26*time.Hour + time.Second: "1d 2h 1s",

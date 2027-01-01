@@ -199,6 +199,36 @@ func TestARestartWhenAPingWasDue(t *testing.T) {
 	second.alerted("down: no ping since 1 Dec 2026, 12:00 UTC")
 }
 
+// A backup on weekdays, from a Friday to the Tuesday after, through a reload, a restart and the file.
+func TestAHeartbeatOnASchedule(t *testing.T) {
+	friday := time.Date(2027, 1, 8, 1, 40, 0, 0, time.UTC) // 02:40 in Prague
+	clk, file := clock.NewFake(friday), filepath.Join(t.TempDir(), "history.json")
+	j := watchJob(t, clk, file, `schedule: "30 2 * * 1-5", time_zone: Europe/Prague, grace: 1h`)
+	j.is(check.Pending)
+	j.ping("")
+	j.is(check.Up)
+	j.pass(40 * time.Hour) // Saturday evening
+	j.is(check.Up)
+	j.stop()
+	clk.Advance(5 * time.Minute)
+	j = watchJob(t, clk, file, `schedule: "30 2 * * 1-5", time_zone: Europe/Prague, grace: 1h`)
+	if err := j.r.reload(context.Background(), parse(t, j.yaml)); err != nil {
+		t.Fatal(err)
+	}
+	monday := time.Date(2027, 1, 11, 2, 30, 0, 0, time.UTC) // 03:30: the grace ends
+	j.pass(monday.Sub(clk.Now()))
+	j.is(check.Up)
+	j.pass(2 * time.Minute)
+	j.is(check.Down)
+	j.ping("")
+	j.is(check.Up)
+	j.alerted("down: no ping since 8 Jan 2027, 01:40 UTC", "recovered: no ping since 8 Jan 2027, 01:40 UTC")
+	j.pass(22*time.Hour + 30*time.Minute)
+	j.is(check.Up)
+	j.pass(90 * time.Minute)
+	j.is(check.Down)
+}
+
 func TestAReloadKeepsTheHeartbeat(t *testing.T) {
 	clk := clock.NewFake(t0)
 	j := watchJob(t, clk, "", "period: 24h, grace: 1h")
